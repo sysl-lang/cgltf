@@ -1,0 +1,1484 @@
+// The raw layer of the cgltf binding: one declaration per C declaration in `cgltf.h`, written by
+//
+//     sysl import-c --prefix cgltf_ --module sh.sysl.cgltf.c --shim shim.c cgltf.h
+//
+// and then given the two `cgltf_write.h` entry points at the foot of the file. Every size, offset and
+// enumerator in it is a `c const` or `c type`, and every record is checked against the header by an
+// `@assert` at build time, so nothing here is a number copied off the machine that wrote it. What a
+// program calls belongs in the module above this one, `sh.sysl.cgltf`.
+//
+// The importer produced no wrapper, since cgltf has no `static inline` function or function-like macro
+// in its interface, so there is no `shim.c`. `impl.c` is the one C file: it is cgltf's own
+// implementation, compiled once.
+
+module sh.sysl.cgltf.c
+
+@include("cgltf.h")
+@include("cgltf_write.h")
+
+struct MemoryOptions
+    alloc_func: *extern(*u8, Size) -> *u8
+    free_func: *extern(*u8, *u8) -> unit
+    user_data: *u8
+
+struct FileOptions
+    read: *extern(*MemoryOptions, *FileOptions, *u8, *Size, **u8) -> Result
+    release: *extern(*MemoryOptions, *FileOptions, *u8) -> unit
+    user_data: *u8
+
+struct Options
+    `type`: FileType
+    json_token_count: Size
+    memory: MemoryOptions
+    file: FileOptions
+
+struct Extras
+    start_offset: Size
+    end_offset: Size
+    data: *u8
+
+struct Extension
+    name: *u8
+    data: *u8
+
+struct Buffer
+    name: *u8
+    size: Size
+    uri: *u8
+    data: *u8
+    data_free_method: DataFreeMethod
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct MeshoptCompression
+    buffer: *Buffer
+    offset: Size
+    size: Size
+    stride: Size
+    count: Size
+    mode: MeshoptCompressionMode
+    filter: MeshoptCompressionFilter
+
+struct BufferView
+    name: *u8
+    buffer: *Buffer
+    offset: Size
+    size: Size
+    stride: Size
+    `type`: BufferViewType
+    data: *u8
+    has_meshopt_compression: Bool
+    meshopt_compression: MeshoptCompression
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct AccessorSparse
+    count: Size
+    indices_buffer_view: *BufferView
+    indices_byte_offset: Size
+    indices_component_type: ComponentType
+    values_buffer_view: *BufferView
+    values_byte_offset: Size
+
+struct Accessor
+    name: *u8
+    component_type: ComponentType
+    normalized: Bool
+    `type`: Type
+    offset: Size
+    count: Size
+    stride: Size
+    buffer_view: *BufferView
+    has_min: Bool
+    min: [16]Float
+    has_max: Bool
+    max: [16]Float
+    is_sparse: Bool
+    sparse: AccessorSparse
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct Attribute
+    name: *u8
+    `type`: AttributeType
+    index: Int
+    data: *Accessor
+
+struct Image
+    name: *u8
+    uri: *u8
+    buffer_view: *BufferView
+    mime_type: *u8
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct Sampler
+    name: *u8
+    mag_filter: FilterType
+    min_filter: FilterType
+    wrap_s: WrapMode
+    wrap_t: WrapMode
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct Texture
+    name: *u8
+    image: *Image
+    sampler: *Sampler
+    has_basisu: Bool
+    basisu_image: *Image
+    has_webp: Bool
+    webp_image: *Image
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct TextureTransform
+    offset: [2]Float
+    rotation: Float
+    scale: [2]Float
+    has_texcoord: Bool
+    texcoord: Int
+
+struct TextureView
+    texture: *Texture
+    texcoord: Int
+    scale: Float
+    has_transform: Bool
+    transform: TextureTransform
+
+struct PbrMetallicRoughness
+    base_color_texture: TextureView
+    metallic_roughness_texture: TextureView
+    base_color_factor: [4]Float
+    metallic_factor: Float
+    roughness_factor: Float
+
+struct PbrSpecularGlossiness
+    diffuse_texture: TextureView
+    specular_glossiness_texture: TextureView
+    diffuse_factor: [4]Float
+    specular_factor: [3]Float
+    glossiness_factor: Float
+
+struct Clearcoat
+    clearcoat_texture: TextureView
+    clearcoat_roughness_texture: TextureView
+    clearcoat_normal_texture: TextureView
+    clearcoat_factor: Float
+    clearcoat_roughness_factor: Float
+
+struct Transmission
+    transmission_texture: TextureView
+    transmission_factor: Float
+
+struct Ior
+    ior: Float
+
+struct Specular
+    specular_texture: TextureView
+    specular_color_texture: TextureView
+    specular_color_factor: [3]Float
+    specular_factor: Float
+
+struct Volume
+    thickness_texture: TextureView
+    thickness_factor: Float
+    attenuation_color: [3]Float
+    attenuation_distance: Float
+
+struct Sheen
+    sheen_color_texture: TextureView
+    sheen_color_factor: [3]Float
+    sheen_roughness_texture: TextureView
+    sheen_roughness_factor: Float
+
+struct EmissiveStrength
+    emissive_strength: Float
+
+struct Iridescence
+    iridescence_factor: Float
+    iridescence_texture: TextureView
+    iridescence_ior: Float
+    iridescence_thickness_min: Float
+    iridescence_thickness_max: Float
+    iridescence_thickness_texture: TextureView
+
+struct DiffuseTransmission
+    diffuse_transmission_texture: TextureView
+    diffuse_transmission_factor: Float
+    diffuse_transmission_color_factor: [3]Float
+    diffuse_transmission_color_texture: TextureView
+
+struct Anisotropy
+    anisotropy_strength: Float
+    anisotropy_rotation: Float
+    anisotropy_texture: TextureView
+
+struct Dispersion
+    dispersion: Float
+
+struct Material
+    name: *u8
+    has_pbr_metallic_roughness: Bool
+    has_pbr_specular_glossiness: Bool
+    has_clearcoat: Bool
+    has_transmission: Bool
+    has_volume: Bool
+    has_ior: Bool
+    has_specular: Bool
+    has_sheen: Bool
+    has_emissive_strength: Bool
+    has_iridescence: Bool
+    has_diffuse_transmission: Bool
+    has_anisotropy: Bool
+    has_dispersion: Bool
+    pbr_metallic_roughness: PbrMetallicRoughness
+    pbr_specular_glossiness: PbrSpecularGlossiness
+    clearcoat: Clearcoat
+    ior: Ior
+    specular: Specular
+    sheen: Sheen
+    transmission: Transmission
+    volume: Volume
+    emissive_strength: EmissiveStrength
+    iridescence: Iridescence
+    diffuse_transmission: DiffuseTransmission
+    anisotropy: Anisotropy
+    dispersion: Dispersion
+    normal_texture: TextureView
+    occlusion_texture: TextureView
+    emissive_texture: TextureView
+    emissive_factor: [3]Float
+    alpha_mode: AlphaMode
+    alpha_cutoff: Float
+    double_sided: Bool
+    unlit: Bool
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct MaterialMapping
+    variant: Size
+    material: *Material
+    extras: Extras
+
+struct MorphTarget
+    attributes: *Attribute
+    attributes_count: Size
+
+struct DracoMeshCompression
+    buffer_view: *BufferView
+    attributes: *Attribute
+    attributes_count: Size
+
+struct MeshGpuInstancing
+    attributes: *Attribute
+    attributes_count: Size
+
+struct Primitive
+    `type`: PrimitiveType
+    indices: *Accessor
+    material: *Material
+    attributes: *Attribute
+    attributes_count: Size
+    targets: *MorphTarget
+    targets_count: Size
+    extras: Extras
+    has_draco_mesh_compression: Bool
+    draco_mesh_compression: DracoMeshCompression
+    mappings: *MaterialMapping
+    mappings_count: Size
+    extensions_count: Size
+    extensions: *Extension
+
+struct Mesh
+    name: *u8
+    primitives: *Primitive
+    primitives_count: Size
+    weights: *Float
+    weights_count: Size
+    target_names: **u8
+    target_names_count: Size
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct Node
+    name: *u8
+    parent: *Node
+    children: **Node
+    children_count: Size
+    skin: *Skin
+    mesh: *Mesh
+    camera: *Camera
+    light: *Light
+    weights: *Float
+    weights_count: Size
+    has_translation: Bool
+    has_rotation: Bool
+    has_scale: Bool
+    has_matrix: Bool
+    translation: [3]Float
+    rotation: [4]Float
+    scale: [3]Float
+    matrix: [16]Float
+    extras: Extras
+    has_mesh_gpu_instancing: Bool
+    mesh_gpu_instancing: MeshGpuInstancing
+    extensions_count: Size
+    extensions: *Extension
+
+struct Skin
+    name: *u8
+    joints: **Node
+    joints_count: Size
+    skeleton: *Node
+    inverse_bind_matrices: *Accessor
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct CameraPerspective
+    has_aspect_ratio: Bool
+    aspect_ratio: Float
+    yfov: Float
+    has_zfar: Bool
+    zfar: Float
+    znear: Float
+    extras: Extras
+
+struct CameraOrthographic
+    xmag: Float
+    ymag: Float
+    zfar: Float
+    znear: Float
+    extras: Extras
+
+struct Camera
+    name: *u8
+    `type`: CameraType
+    data: CameraData
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+union CameraData
+    perspective: CameraPerspective
+    orthographic: CameraOrthographic
+
+struct Light
+    name: *u8
+    color: [3]Float
+    intensity: Float
+    `type`: LightType
+    range: Float
+    spot_inner_cone_angle: Float
+    spot_outer_cone_angle: Float
+    extras: Extras
+
+struct Scene
+    name: *u8
+    nodes: **Node
+    nodes_count: Size
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct AnimationSampler
+    input: *Accessor
+    output: *Accessor
+    interpolation: InterpolationType
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct AnimationChannel
+    sampler: *AnimationSampler
+    target_node: *Node
+    target_path: AnimationPathType
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct Animation
+    name: *u8
+    samplers: *AnimationSampler
+    samplers_count: Size
+    channels: *AnimationChannel
+    channels_count: Size
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct MaterialVariant
+    name: *u8
+    extras: Extras
+
+struct Asset
+    copyright: *u8
+    generator: *u8
+    version: *u8
+    min_version: *u8
+    extras: Extras
+    extensions_count: Size
+    extensions: *Extension
+
+struct Data
+    file_type: FileType
+    file_data: *u8
+    asset: Asset
+    meshes: *Mesh
+    meshes_count: Size
+    materials: *Material
+    materials_count: Size
+    accessors: *Accessor
+    accessors_count: Size
+    buffer_views: *BufferView
+    buffer_views_count: Size
+    buffers: *Buffer
+    buffers_count: Size
+    images: *Image
+    images_count: Size
+    textures: *Texture
+    textures_count: Size
+    samplers: *Sampler
+    samplers_count: Size
+    skins: *Skin
+    skins_count: Size
+    cameras: *Camera
+    cameras_count: Size
+    lights: *Light
+    lights_count: Size
+    nodes: *Node
+    nodes_count: Size
+    scenes: *Scene
+    scenes_count: Size
+    scene: *Scene
+    animations: *Animation
+    animations_count: Size
+    variants: *MaterialVariant
+    variants_count: Size
+    extras: Extras
+    data_extensions_count: Size
+    data_extensions: *Extension
+    extensions_used: **u8
+    extensions_used_count: Size
+    extensions_required: **u8
+    extensions_required_count: Size
+    json: *u8
+    json_size: Size
+    bin: *u8
+    bin_size: Size
+    memory: MemoryOptions
+    file: FileOptions
+
+type Size = usize
+type Ssize = i64
+type Float = f32
+type Int = i32
+type Uint = u32
+type Bool = i32
+
+c type
+    FileType = "cgltf_file_type"
+    Result = "cgltf_result"
+    BufferViewType = "cgltf_buffer_view_type"
+    AttributeType = "cgltf_attribute_type"
+    ComponentType = "cgltf_component_type"
+    Type = "cgltf_type"
+    PrimitiveType = "cgltf_primitive_type"
+    AlphaMode = "cgltf_alpha_mode"
+    AnimationPathType = "cgltf_animation_path_type"
+    InterpolationType = "cgltf_interpolation_type"
+    CameraType = "cgltf_camera_type"
+    LightType = "cgltf_light_type"
+    DataFreeMethod = "cgltf_data_free_method"
+    MeshoptCompressionMode = "cgltf_meshopt_compression_mode"
+    MeshoptCompressionFilter = "cgltf_meshopt_compression_filter"
+    FilterType = "cgltf_filter_type"
+    WrapMode = "cgltf_wrap_mode"
+
+c const
+    FILE_TYPE_INVALID: FileType = "cgltf_file_type_invalid"
+    FILE_TYPE_GLTF: FileType = "cgltf_file_type_gltf"
+    FILE_TYPE_GLB: FileType = "cgltf_file_type_glb"
+    FILE_TYPE_MAX_ENUM: FileType = "cgltf_file_type_max_enum"
+    RESULT_SUCCESS: Result = "cgltf_result_success"
+    RESULT_DATA_TOO_SHORT: Result = "cgltf_result_data_too_short"
+    RESULT_UNKNOWN_FORMAT: Result = "cgltf_result_unknown_format"
+    RESULT_INVALID_JSON: Result = "cgltf_result_invalid_json"
+    RESULT_INVALID_GLTF: Result = "cgltf_result_invalid_gltf"
+    RESULT_INVALID_OPTIONS: Result = "cgltf_result_invalid_options"
+    RESULT_FILE_NOT_FOUND: Result = "cgltf_result_file_not_found"
+    RESULT_IO_ERROR: Result = "cgltf_result_io_error"
+    RESULT_OUT_OF_MEMORY: Result = "cgltf_result_out_of_memory"
+    RESULT_LEGACY_GLTF: Result = "cgltf_result_legacy_gltf"
+    RESULT_MAX_ENUM: Result = "cgltf_result_max_enum"
+    BUFFER_VIEW_TYPE_INVALID: BufferViewType = "cgltf_buffer_view_type_invalid"
+    BUFFER_VIEW_TYPE_INDICES: BufferViewType = "cgltf_buffer_view_type_indices"
+    BUFFER_VIEW_TYPE_VERTICES: BufferViewType = "cgltf_buffer_view_type_vertices"
+    BUFFER_VIEW_TYPE_MAX_ENUM: BufferViewType = "cgltf_buffer_view_type_max_enum"
+    ATTRIBUTE_TYPE_INVALID: AttributeType = "cgltf_attribute_type_invalid"
+    ATTRIBUTE_TYPE_POSITION: AttributeType = "cgltf_attribute_type_position"
+    ATTRIBUTE_TYPE_NORMAL: AttributeType = "cgltf_attribute_type_normal"
+    ATTRIBUTE_TYPE_TANGENT: AttributeType = "cgltf_attribute_type_tangent"
+    ATTRIBUTE_TYPE_TEXCOORD: AttributeType = "cgltf_attribute_type_texcoord"
+    ATTRIBUTE_TYPE_COLOR: AttributeType = "cgltf_attribute_type_color"
+    ATTRIBUTE_TYPE_JOINTS: AttributeType = "cgltf_attribute_type_joints"
+    ATTRIBUTE_TYPE_WEIGHTS: AttributeType = "cgltf_attribute_type_weights"
+    ATTRIBUTE_TYPE_CUSTOM: AttributeType = "cgltf_attribute_type_custom"
+    ATTRIBUTE_TYPE_MAX_ENUM: AttributeType = "cgltf_attribute_type_max_enum"
+    COMPONENT_TYPE_INVALID: ComponentType = "cgltf_component_type_invalid"
+    COMPONENT_TYPE_R_8: ComponentType = "cgltf_component_type_r_8"
+    COMPONENT_TYPE_R_8U: ComponentType = "cgltf_component_type_r_8u"
+    COMPONENT_TYPE_R_16: ComponentType = "cgltf_component_type_r_16"
+    COMPONENT_TYPE_R_16U: ComponentType = "cgltf_component_type_r_16u"
+    COMPONENT_TYPE_R_32U: ComponentType = "cgltf_component_type_r_32u"
+    COMPONENT_TYPE_R_32F: ComponentType = "cgltf_component_type_r_32f"
+    COMPONENT_TYPE_MAX_ENUM: ComponentType = "cgltf_component_type_max_enum"
+    TYPE_INVALID: Type = "cgltf_type_invalid"
+    TYPE_SCALAR: Type = "cgltf_type_scalar"
+    TYPE_VEC2: Type = "cgltf_type_vec2"
+    TYPE_VEC3: Type = "cgltf_type_vec3"
+    TYPE_VEC4: Type = "cgltf_type_vec4"
+    TYPE_MAT2: Type = "cgltf_type_mat2"
+    TYPE_MAT3: Type = "cgltf_type_mat3"
+    TYPE_MAT4: Type = "cgltf_type_mat4"
+    TYPE_MAX_ENUM: Type = "cgltf_type_max_enum"
+    PRIMITIVE_TYPE_INVALID: PrimitiveType = "cgltf_primitive_type_invalid"
+    PRIMITIVE_TYPE_POINTS: PrimitiveType = "cgltf_primitive_type_points"
+    PRIMITIVE_TYPE_LINES: PrimitiveType = "cgltf_primitive_type_lines"
+    PRIMITIVE_TYPE_LINE_LOOP: PrimitiveType = "cgltf_primitive_type_line_loop"
+    PRIMITIVE_TYPE_LINE_STRIP: PrimitiveType = "cgltf_primitive_type_line_strip"
+    PRIMITIVE_TYPE_TRIANGLES: PrimitiveType = "cgltf_primitive_type_triangles"
+    PRIMITIVE_TYPE_TRIANGLE_STRIP: PrimitiveType = "cgltf_primitive_type_triangle_strip"
+    PRIMITIVE_TYPE_TRIANGLE_FAN: PrimitiveType = "cgltf_primitive_type_triangle_fan"
+    PRIMITIVE_TYPE_MAX_ENUM: PrimitiveType = "cgltf_primitive_type_max_enum"
+    ALPHA_MODE_OPAQUE: AlphaMode = "cgltf_alpha_mode_opaque"
+    ALPHA_MODE_MASK: AlphaMode = "cgltf_alpha_mode_mask"
+    ALPHA_MODE_BLEND: AlphaMode = "cgltf_alpha_mode_blend"
+    ALPHA_MODE_MAX_ENUM: AlphaMode = "cgltf_alpha_mode_max_enum"
+    ANIMATION_PATH_TYPE_INVALID: AnimationPathType = "cgltf_animation_path_type_invalid"
+    ANIMATION_PATH_TYPE_TRANSLATION: AnimationPathType = "cgltf_animation_path_type_translation"
+    ANIMATION_PATH_TYPE_ROTATION: AnimationPathType = "cgltf_animation_path_type_rotation"
+    ANIMATION_PATH_TYPE_SCALE: AnimationPathType = "cgltf_animation_path_type_scale"
+    ANIMATION_PATH_TYPE_WEIGHTS: AnimationPathType = "cgltf_animation_path_type_weights"
+    ANIMATION_PATH_TYPE_MAX_ENUM: AnimationPathType = "cgltf_animation_path_type_max_enum"
+    INTERPOLATION_TYPE_LINEAR: InterpolationType = "cgltf_interpolation_type_linear"
+    INTERPOLATION_TYPE_STEP: InterpolationType = "cgltf_interpolation_type_step"
+    INTERPOLATION_TYPE_CUBIC_SPLINE: InterpolationType = "cgltf_interpolation_type_cubic_spline"
+    INTERPOLATION_TYPE_MAX_ENUM: InterpolationType = "cgltf_interpolation_type_max_enum"
+    CAMERA_TYPE_INVALID: CameraType = "cgltf_camera_type_invalid"
+    CAMERA_TYPE_PERSPECTIVE: CameraType = "cgltf_camera_type_perspective"
+    CAMERA_TYPE_ORTHOGRAPHIC: CameraType = "cgltf_camera_type_orthographic"
+    CAMERA_TYPE_MAX_ENUM: CameraType = "cgltf_camera_type_max_enum"
+    LIGHT_TYPE_INVALID: LightType = "cgltf_light_type_invalid"
+    LIGHT_TYPE_DIRECTIONAL: LightType = "cgltf_light_type_directional"
+    LIGHT_TYPE_POINT: LightType = "cgltf_light_type_point"
+    LIGHT_TYPE_SPOT: LightType = "cgltf_light_type_spot"
+    LIGHT_TYPE_MAX_ENUM: LightType = "cgltf_light_type_max_enum"
+    DATA_FREE_METHOD_NONE: DataFreeMethod = "cgltf_data_free_method_none"
+    DATA_FREE_METHOD_FILE_RELEASE: DataFreeMethod = "cgltf_data_free_method_file_release"
+    DATA_FREE_METHOD_MEMORY_FREE: DataFreeMethod = "cgltf_data_free_method_memory_free"
+    DATA_FREE_METHOD_MAX_ENUM: DataFreeMethod = "cgltf_data_free_method_max_enum"
+    MESHOPT_COMPRESSION_MODE_INVALID: MeshoptCompressionMode = "cgltf_meshopt_compression_mode_invalid"
+    MESHOPT_COMPRESSION_MODE_ATTRIBUTES: MeshoptCompressionMode = "cgltf_meshopt_compression_mode_attributes"
+    MESHOPT_COMPRESSION_MODE_TRIANGLES: MeshoptCompressionMode = "cgltf_meshopt_compression_mode_triangles"
+    MESHOPT_COMPRESSION_MODE_INDICES: MeshoptCompressionMode = "cgltf_meshopt_compression_mode_indices"
+    MESHOPT_COMPRESSION_MODE_MAX_ENUM: MeshoptCompressionMode = "cgltf_meshopt_compression_mode_max_enum"
+    MESHOPT_COMPRESSION_FILTER_NONE: MeshoptCompressionFilter = "cgltf_meshopt_compression_filter_none"
+    MESHOPT_COMPRESSION_FILTER_OCTAHEDRAL: MeshoptCompressionFilter = "cgltf_meshopt_compression_filter_octahedral"
+    MESHOPT_COMPRESSION_FILTER_QUATERNION: MeshoptCompressionFilter = "cgltf_meshopt_compression_filter_quaternion"
+    MESHOPT_COMPRESSION_FILTER_EXPONENTIAL: MeshoptCompressionFilter = "cgltf_meshopt_compression_filter_exponential"
+    MESHOPT_COMPRESSION_FILTER_MAX_ENUM: MeshoptCompressionFilter = "cgltf_meshopt_compression_filter_max_enum"
+    FILTER_TYPE_UNDEFINED: FilterType = "cgltf_filter_type_undefined"
+    FILTER_TYPE_NEAREST: FilterType = "cgltf_filter_type_nearest"
+    FILTER_TYPE_LINEAR: FilterType = "cgltf_filter_type_linear"
+    FILTER_TYPE_NEAREST_MIPMAP_NEAREST: FilterType = "cgltf_filter_type_nearest_mipmap_nearest"
+    FILTER_TYPE_LINEAR_MIPMAP_NEAREST: FilterType = "cgltf_filter_type_linear_mipmap_nearest"
+    FILTER_TYPE_NEAREST_MIPMAP_LINEAR: FilterType = "cgltf_filter_type_nearest_mipmap_linear"
+    FILTER_TYPE_LINEAR_MIPMAP_LINEAR: FilterType = "cgltf_filter_type_linear_mipmap_linear"
+    WRAP_MODE_CLAMP_TO_EDGE: WrapMode = "cgltf_wrap_mode_clamp_to_edge"
+    WRAP_MODE_MIRRORED_REPEAT: WrapMode = "cgltf_wrap_mode_mirrored_repeat"
+    WRAP_MODE_REPEAT: WrapMode = "cgltf_wrap_mode_repeat"
+
+    SIZEOF_MEMORY_OPTIONS: usize = "sizeof(cgltf_memory_options)"
+    OFFSETOF_MEMORY_OPTIONS_ALLOC_FUNC: usize = "__builtin_offsetof(cgltf_memory_options, alloc_func)"
+    OFFSETOF_MEMORY_OPTIONS_FREE_FUNC: usize = "__builtin_offsetof(cgltf_memory_options, free_func)"
+    OFFSETOF_MEMORY_OPTIONS_USER_DATA: usize = "__builtin_offsetof(cgltf_memory_options, user_data)"
+    SIZEOF_FILE_OPTIONS: usize = "sizeof(cgltf_file_options)"
+    OFFSETOF_FILE_OPTIONS_READ: usize = "__builtin_offsetof(cgltf_file_options, read)"
+    OFFSETOF_FILE_OPTIONS_RELEASE: usize = "__builtin_offsetof(cgltf_file_options, release)"
+    OFFSETOF_FILE_OPTIONS_USER_DATA: usize = "__builtin_offsetof(cgltf_file_options, user_data)"
+    SIZEOF_OPTIONS: usize = "sizeof(cgltf_options)"
+    OFFSETOF_OPTIONS_TYPE: usize = "__builtin_offsetof(cgltf_options, type)"
+    OFFSETOF_OPTIONS_JSON_TOKEN_COUNT: usize = "__builtin_offsetof(cgltf_options, json_token_count)"
+    OFFSETOF_OPTIONS_MEMORY: usize = "__builtin_offsetof(cgltf_options, memory)"
+    OFFSETOF_OPTIONS_FILE: usize = "__builtin_offsetof(cgltf_options, file)"
+    SIZEOF_EXTRAS: usize = "sizeof(cgltf_extras)"
+    OFFSETOF_EXTRAS_START_OFFSET: usize = "__builtin_offsetof(cgltf_extras, start_offset)"
+    OFFSETOF_EXTRAS_END_OFFSET: usize = "__builtin_offsetof(cgltf_extras, end_offset)"
+    OFFSETOF_EXTRAS_DATA: usize = "__builtin_offsetof(cgltf_extras, data)"
+    SIZEOF_EXTENSION: usize = "sizeof(cgltf_extension)"
+    OFFSETOF_EXTENSION_NAME: usize = "__builtin_offsetof(cgltf_extension, name)"
+    OFFSETOF_EXTENSION_DATA: usize = "__builtin_offsetof(cgltf_extension, data)"
+    SIZEOF_BUFFER: usize = "sizeof(cgltf_buffer)"
+    OFFSETOF_BUFFER_NAME: usize = "__builtin_offsetof(cgltf_buffer, name)"
+    OFFSETOF_BUFFER_SIZE: usize = "__builtin_offsetof(cgltf_buffer, size)"
+    OFFSETOF_BUFFER_URI: usize = "__builtin_offsetof(cgltf_buffer, uri)"
+    OFFSETOF_BUFFER_DATA: usize = "__builtin_offsetof(cgltf_buffer, data)"
+    OFFSETOF_BUFFER_DATA_FREE_METHOD: usize = "__builtin_offsetof(cgltf_buffer, data_free_method)"
+    OFFSETOF_BUFFER_EXTRAS: usize = "__builtin_offsetof(cgltf_buffer, extras)"
+    OFFSETOF_BUFFER_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_buffer, extensions_count)"
+    OFFSETOF_BUFFER_EXTENSIONS: usize = "__builtin_offsetof(cgltf_buffer, extensions)"
+    SIZEOF_MESHOPT_COMPRESSION: usize = "sizeof(cgltf_meshopt_compression)"
+    OFFSETOF_MESHOPT_COMPRESSION_BUFFER: usize = "__builtin_offsetof(cgltf_meshopt_compression, buffer)"
+    OFFSETOF_MESHOPT_COMPRESSION_OFFSET: usize = "__builtin_offsetof(cgltf_meshopt_compression, offset)"
+    OFFSETOF_MESHOPT_COMPRESSION_SIZE: usize = "__builtin_offsetof(cgltf_meshopt_compression, size)"
+    OFFSETOF_MESHOPT_COMPRESSION_STRIDE: usize = "__builtin_offsetof(cgltf_meshopt_compression, stride)"
+    OFFSETOF_MESHOPT_COMPRESSION_COUNT: usize = "__builtin_offsetof(cgltf_meshopt_compression, count)"
+    OFFSETOF_MESHOPT_COMPRESSION_MODE: usize = "__builtin_offsetof(cgltf_meshopt_compression, mode)"
+    OFFSETOF_MESHOPT_COMPRESSION_FILTER: usize = "__builtin_offsetof(cgltf_meshopt_compression, filter)"
+    SIZEOF_BUFFER_VIEW: usize = "sizeof(cgltf_buffer_view)"
+    OFFSETOF_BUFFER_VIEW_NAME: usize = "__builtin_offsetof(cgltf_buffer_view, name)"
+    OFFSETOF_BUFFER_VIEW_BUFFER: usize = "__builtin_offsetof(cgltf_buffer_view, buffer)"
+    OFFSETOF_BUFFER_VIEW_OFFSET: usize = "__builtin_offsetof(cgltf_buffer_view, offset)"
+    OFFSETOF_BUFFER_VIEW_SIZE: usize = "__builtin_offsetof(cgltf_buffer_view, size)"
+    OFFSETOF_BUFFER_VIEW_STRIDE: usize = "__builtin_offsetof(cgltf_buffer_view, stride)"
+    OFFSETOF_BUFFER_VIEW_TYPE: usize = "__builtin_offsetof(cgltf_buffer_view, type)"
+    OFFSETOF_BUFFER_VIEW_DATA: usize = "__builtin_offsetof(cgltf_buffer_view, data)"
+    OFFSETOF_BUFFER_VIEW_HAS_MESHOPT_COMPRESSION: usize = "__builtin_offsetof(cgltf_buffer_view, has_meshopt_compression)"
+    OFFSETOF_BUFFER_VIEW_MESHOPT_COMPRESSION: usize = "__builtin_offsetof(cgltf_buffer_view, meshopt_compression)"
+    OFFSETOF_BUFFER_VIEW_EXTRAS: usize = "__builtin_offsetof(cgltf_buffer_view, extras)"
+    OFFSETOF_BUFFER_VIEW_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_buffer_view, extensions_count)"
+    OFFSETOF_BUFFER_VIEW_EXTENSIONS: usize = "__builtin_offsetof(cgltf_buffer_view, extensions)"
+    SIZEOF_ACCESSOR_SPARSE: usize = "sizeof(cgltf_accessor_sparse)"
+    OFFSETOF_ACCESSOR_SPARSE_COUNT: usize = "__builtin_offsetof(cgltf_accessor_sparse, count)"
+    OFFSETOF_ACCESSOR_SPARSE_INDICES_BUFFER_VIEW: usize = "__builtin_offsetof(cgltf_accessor_sparse, indices_buffer_view)"
+    OFFSETOF_ACCESSOR_SPARSE_INDICES_BYTE_OFFSET: usize = "__builtin_offsetof(cgltf_accessor_sparse, indices_byte_offset)"
+    OFFSETOF_ACCESSOR_SPARSE_INDICES_COMPONENT_TYPE: usize = "__builtin_offsetof(cgltf_accessor_sparse, indices_component_type)"
+    OFFSETOF_ACCESSOR_SPARSE_VALUES_BUFFER_VIEW: usize = "__builtin_offsetof(cgltf_accessor_sparse, values_buffer_view)"
+    OFFSETOF_ACCESSOR_SPARSE_VALUES_BYTE_OFFSET: usize = "__builtin_offsetof(cgltf_accessor_sparse, values_byte_offset)"
+    SIZEOF_ACCESSOR: usize = "sizeof(cgltf_accessor)"
+    OFFSETOF_ACCESSOR_NAME: usize = "__builtin_offsetof(cgltf_accessor, name)"
+    OFFSETOF_ACCESSOR_COMPONENT_TYPE: usize = "__builtin_offsetof(cgltf_accessor, component_type)"
+    OFFSETOF_ACCESSOR_NORMALIZED: usize = "__builtin_offsetof(cgltf_accessor, normalized)"
+    OFFSETOF_ACCESSOR_TYPE: usize = "__builtin_offsetof(cgltf_accessor, type)"
+    OFFSETOF_ACCESSOR_OFFSET: usize = "__builtin_offsetof(cgltf_accessor, offset)"
+    OFFSETOF_ACCESSOR_COUNT: usize = "__builtin_offsetof(cgltf_accessor, count)"
+    OFFSETOF_ACCESSOR_STRIDE: usize = "__builtin_offsetof(cgltf_accessor, stride)"
+    OFFSETOF_ACCESSOR_BUFFER_VIEW: usize = "__builtin_offsetof(cgltf_accessor, buffer_view)"
+    OFFSETOF_ACCESSOR_HAS_MIN: usize = "__builtin_offsetof(cgltf_accessor, has_min)"
+    OFFSETOF_ACCESSOR_MIN: usize = "__builtin_offsetof(cgltf_accessor, min)"
+    OFFSETOF_ACCESSOR_HAS_MAX: usize = "__builtin_offsetof(cgltf_accessor, has_max)"
+    OFFSETOF_ACCESSOR_MAX: usize = "__builtin_offsetof(cgltf_accessor, max)"
+    OFFSETOF_ACCESSOR_IS_SPARSE: usize = "__builtin_offsetof(cgltf_accessor, is_sparse)"
+    OFFSETOF_ACCESSOR_SPARSE: usize = "__builtin_offsetof(cgltf_accessor, sparse)"
+    OFFSETOF_ACCESSOR_EXTRAS: usize = "__builtin_offsetof(cgltf_accessor, extras)"
+    OFFSETOF_ACCESSOR_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_accessor, extensions_count)"
+    OFFSETOF_ACCESSOR_EXTENSIONS: usize = "__builtin_offsetof(cgltf_accessor, extensions)"
+    SIZEOF_ATTRIBUTE: usize = "sizeof(cgltf_attribute)"
+    OFFSETOF_ATTRIBUTE_NAME: usize = "__builtin_offsetof(cgltf_attribute, name)"
+    OFFSETOF_ATTRIBUTE_TYPE: usize = "__builtin_offsetof(cgltf_attribute, type)"
+    OFFSETOF_ATTRIBUTE_INDEX: usize = "__builtin_offsetof(cgltf_attribute, index)"
+    OFFSETOF_ATTRIBUTE_DATA: usize = "__builtin_offsetof(cgltf_attribute, data)"
+    SIZEOF_IMAGE: usize = "sizeof(cgltf_image)"
+    OFFSETOF_IMAGE_NAME: usize = "__builtin_offsetof(cgltf_image, name)"
+    OFFSETOF_IMAGE_URI: usize = "__builtin_offsetof(cgltf_image, uri)"
+    OFFSETOF_IMAGE_BUFFER_VIEW: usize = "__builtin_offsetof(cgltf_image, buffer_view)"
+    OFFSETOF_IMAGE_MIME_TYPE: usize = "__builtin_offsetof(cgltf_image, mime_type)"
+    OFFSETOF_IMAGE_EXTRAS: usize = "__builtin_offsetof(cgltf_image, extras)"
+    OFFSETOF_IMAGE_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_image, extensions_count)"
+    OFFSETOF_IMAGE_EXTENSIONS: usize = "__builtin_offsetof(cgltf_image, extensions)"
+    SIZEOF_SAMPLER: usize = "sizeof(cgltf_sampler)"
+    OFFSETOF_SAMPLER_NAME: usize = "__builtin_offsetof(cgltf_sampler, name)"
+    OFFSETOF_SAMPLER_MAG_FILTER: usize = "__builtin_offsetof(cgltf_sampler, mag_filter)"
+    OFFSETOF_SAMPLER_MIN_FILTER: usize = "__builtin_offsetof(cgltf_sampler, min_filter)"
+    OFFSETOF_SAMPLER_WRAP_S: usize = "__builtin_offsetof(cgltf_sampler, wrap_s)"
+    OFFSETOF_SAMPLER_WRAP_T: usize = "__builtin_offsetof(cgltf_sampler, wrap_t)"
+    OFFSETOF_SAMPLER_EXTRAS: usize = "__builtin_offsetof(cgltf_sampler, extras)"
+    OFFSETOF_SAMPLER_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_sampler, extensions_count)"
+    OFFSETOF_SAMPLER_EXTENSIONS: usize = "__builtin_offsetof(cgltf_sampler, extensions)"
+    SIZEOF_TEXTURE: usize = "sizeof(cgltf_texture)"
+    OFFSETOF_TEXTURE_NAME: usize = "__builtin_offsetof(cgltf_texture, name)"
+    OFFSETOF_TEXTURE_IMAGE: usize = "__builtin_offsetof(cgltf_texture, image)"
+    OFFSETOF_TEXTURE_SAMPLER: usize = "__builtin_offsetof(cgltf_texture, sampler)"
+    OFFSETOF_TEXTURE_HAS_BASISU: usize = "__builtin_offsetof(cgltf_texture, has_basisu)"
+    OFFSETOF_TEXTURE_BASISU_IMAGE: usize = "__builtin_offsetof(cgltf_texture, basisu_image)"
+    OFFSETOF_TEXTURE_HAS_WEBP: usize = "__builtin_offsetof(cgltf_texture, has_webp)"
+    OFFSETOF_TEXTURE_WEBP_IMAGE: usize = "__builtin_offsetof(cgltf_texture, webp_image)"
+    OFFSETOF_TEXTURE_EXTRAS: usize = "__builtin_offsetof(cgltf_texture, extras)"
+    OFFSETOF_TEXTURE_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_texture, extensions_count)"
+    OFFSETOF_TEXTURE_EXTENSIONS: usize = "__builtin_offsetof(cgltf_texture, extensions)"
+    SIZEOF_TEXTURE_TRANSFORM: usize = "sizeof(cgltf_texture_transform)"
+    OFFSETOF_TEXTURE_TRANSFORM_OFFSET: usize = "__builtin_offsetof(cgltf_texture_transform, offset)"
+    OFFSETOF_TEXTURE_TRANSFORM_ROTATION: usize = "__builtin_offsetof(cgltf_texture_transform, rotation)"
+    OFFSETOF_TEXTURE_TRANSFORM_SCALE: usize = "__builtin_offsetof(cgltf_texture_transform, scale)"
+    OFFSETOF_TEXTURE_TRANSFORM_HAS_TEXCOORD: usize = "__builtin_offsetof(cgltf_texture_transform, has_texcoord)"
+    OFFSETOF_TEXTURE_TRANSFORM_TEXCOORD: usize = "__builtin_offsetof(cgltf_texture_transform, texcoord)"
+    SIZEOF_TEXTURE_VIEW: usize = "sizeof(cgltf_texture_view)"
+    OFFSETOF_TEXTURE_VIEW_TEXTURE: usize = "__builtin_offsetof(cgltf_texture_view, texture)"
+    OFFSETOF_TEXTURE_VIEW_TEXCOORD: usize = "__builtin_offsetof(cgltf_texture_view, texcoord)"
+    OFFSETOF_TEXTURE_VIEW_SCALE: usize = "__builtin_offsetof(cgltf_texture_view, scale)"
+    OFFSETOF_TEXTURE_VIEW_HAS_TRANSFORM: usize = "__builtin_offsetof(cgltf_texture_view, has_transform)"
+    OFFSETOF_TEXTURE_VIEW_TRANSFORM: usize = "__builtin_offsetof(cgltf_texture_view, transform)"
+    SIZEOF_PBR_METALLIC_ROUGHNESS: usize = "sizeof(cgltf_pbr_metallic_roughness)"
+    OFFSETOF_PBR_METALLIC_ROUGHNESS_BASE_COLOR_TEXTURE: usize = "__builtin_offsetof(cgltf_pbr_metallic_roughness, base_color_texture)"
+    OFFSETOF_PBR_METALLIC_ROUGHNESS_METALLIC_ROUGHNESS_TEXTURE: usize = "__builtin_offsetof(cgltf_pbr_metallic_roughness, metallic_roughness_texture)"
+    OFFSETOF_PBR_METALLIC_ROUGHNESS_BASE_COLOR_FACTOR: usize = "__builtin_offsetof(cgltf_pbr_metallic_roughness, base_color_factor)"
+    OFFSETOF_PBR_METALLIC_ROUGHNESS_METALLIC_FACTOR: usize = "__builtin_offsetof(cgltf_pbr_metallic_roughness, metallic_factor)"
+    OFFSETOF_PBR_METALLIC_ROUGHNESS_ROUGHNESS_FACTOR: usize = "__builtin_offsetof(cgltf_pbr_metallic_roughness, roughness_factor)"
+    SIZEOF_PBR_SPECULAR_GLOSSINESS: usize = "sizeof(cgltf_pbr_specular_glossiness)"
+    OFFSETOF_PBR_SPECULAR_GLOSSINESS_DIFFUSE_TEXTURE: usize = "__builtin_offsetof(cgltf_pbr_specular_glossiness, diffuse_texture)"
+    OFFSETOF_PBR_SPECULAR_GLOSSINESS_SPECULAR_GLOSSINESS_TEXTURE: usize = "__builtin_offsetof(cgltf_pbr_specular_glossiness, specular_glossiness_texture)"
+    OFFSETOF_PBR_SPECULAR_GLOSSINESS_DIFFUSE_FACTOR: usize = "__builtin_offsetof(cgltf_pbr_specular_glossiness, diffuse_factor)"
+    OFFSETOF_PBR_SPECULAR_GLOSSINESS_SPECULAR_FACTOR: usize = "__builtin_offsetof(cgltf_pbr_specular_glossiness, specular_factor)"
+    OFFSETOF_PBR_SPECULAR_GLOSSINESS_GLOSSINESS_FACTOR: usize = "__builtin_offsetof(cgltf_pbr_specular_glossiness, glossiness_factor)"
+    SIZEOF_CLEARCOAT: usize = "sizeof(cgltf_clearcoat)"
+    OFFSETOF_CLEARCOAT_CLEARCOAT_TEXTURE: usize = "__builtin_offsetof(cgltf_clearcoat, clearcoat_texture)"
+    OFFSETOF_CLEARCOAT_CLEARCOAT_ROUGHNESS_TEXTURE: usize = "__builtin_offsetof(cgltf_clearcoat, clearcoat_roughness_texture)"
+    OFFSETOF_CLEARCOAT_CLEARCOAT_NORMAL_TEXTURE: usize = "__builtin_offsetof(cgltf_clearcoat, clearcoat_normal_texture)"
+    OFFSETOF_CLEARCOAT_CLEARCOAT_FACTOR: usize = "__builtin_offsetof(cgltf_clearcoat, clearcoat_factor)"
+    OFFSETOF_CLEARCOAT_CLEARCOAT_ROUGHNESS_FACTOR: usize = "__builtin_offsetof(cgltf_clearcoat, clearcoat_roughness_factor)"
+    SIZEOF_TRANSMISSION: usize = "sizeof(cgltf_transmission)"
+    OFFSETOF_TRANSMISSION_TRANSMISSION_TEXTURE: usize = "__builtin_offsetof(cgltf_transmission, transmission_texture)"
+    OFFSETOF_TRANSMISSION_TRANSMISSION_FACTOR: usize = "__builtin_offsetof(cgltf_transmission, transmission_factor)"
+    SIZEOF_IOR: usize = "sizeof(cgltf_ior)"
+    OFFSETOF_IOR_IOR: usize = "__builtin_offsetof(cgltf_ior, ior)"
+    SIZEOF_SPECULAR: usize = "sizeof(cgltf_specular)"
+    OFFSETOF_SPECULAR_SPECULAR_TEXTURE: usize = "__builtin_offsetof(cgltf_specular, specular_texture)"
+    OFFSETOF_SPECULAR_SPECULAR_COLOR_TEXTURE: usize = "__builtin_offsetof(cgltf_specular, specular_color_texture)"
+    OFFSETOF_SPECULAR_SPECULAR_COLOR_FACTOR: usize = "__builtin_offsetof(cgltf_specular, specular_color_factor)"
+    OFFSETOF_SPECULAR_SPECULAR_FACTOR: usize = "__builtin_offsetof(cgltf_specular, specular_factor)"
+    SIZEOF_VOLUME: usize = "sizeof(cgltf_volume)"
+    OFFSETOF_VOLUME_THICKNESS_TEXTURE: usize = "__builtin_offsetof(cgltf_volume, thickness_texture)"
+    OFFSETOF_VOLUME_THICKNESS_FACTOR: usize = "__builtin_offsetof(cgltf_volume, thickness_factor)"
+    OFFSETOF_VOLUME_ATTENUATION_COLOR: usize = "__builtin_offsetof(cgltf_volume, attenuation_color)"
+    OFFSETOF_VOLUME_ATTENUATION_DISTANCE: usize = "__builtin_offsetof(cgltf_volume, attenuation_distance)"
+    SIZEOF_SHEEN: usize = "sizeof(cgltf_sheen)"
+    OFFSETOF_SHEEN_SHEEN_COLOR_TEXTURE: usize = "__builtin_offsetof(cgltf_sheen, sheen_color_texture)"
+    OFFSETOF_SHEEN_SHEEN_COLOR_FACTOR: usize = "__builtin_offsetof(cgltf_sheen, sheen_color_factor)"
+    OFFSETOF_SHEEN_SHEEN_ROUGHNESS_TEXTURE: usize = "__builtin_offsetof(cgltf_sheen, sheen_roughness_texture)"
+    OFFSETOF_SHEEN_SHEEN_ROUGHNESS_FACTOR: usize = "__builtin_offsetof(cgltf_sheen, sheen_roughness_factor)"
+    SIZEOF_EMISSIVE_STRENGTH: usize = "sizeof(cgltf_emissive_strength)"
+    OFFSETOF_EMISSIVE_STRENGTH_EMISSIVE_STRENGTH: usize = "__builtin_offsetof(cgltf_emissive_strength, emissive_strength)"
+    SIZEOF_IRIDESCENCE: usize = "sizeof(cgltf_iridescence)"
+    OFFSETOF_IRIDESCENCE_IRIDESCENCE_FACTOR: usize = "__builtin_offsetof(cgltf_iridescence, iridescence_factor)"
+    OFFSETOF_IRIDESCENCE_IRIDESCENCE_TEXTURE: usize = "__builtin_offsetof(cgltf_iridescence, iridescence_texture)"
+    OFFSETOF_IRIDESCENCE_IRIDESCENCE_IOR: usize = "__builtin_offsetof(cgltf_iridescence, iridescence_ior)"
+    OFFSETOF_IRIDESCENCE_IRIDESCENCE_THICKNESS_MIN: usize = "__builtin_offsetof(cgltf_iridescence, iridescence_thickness_min)"
+    OFFSETOF_IRIDESCENCE_IRIDESCENCE_THICKNESS_MAX: usize = "__builtin_offsetof(cgltf_iridescence, iridescence_thickness_max)"
+    OFFSETOF_IRIDESCENCE_IRIDESCENCE_THICKNESS_TEXTURE: usize = "__builtin_offsetof(cgltf_iridescence, iridescence_thickness_texture)"
+    SIZEOF_DIFFUSE_TRANSMISSION: usize = "sizeof(cgltf_diffuse_transmission)"
+    OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_TEXTURE: usize = "__builtin_offsetof(cgltf_diffuse_transmission, diffuse_transmission_texture)"
+    OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_FACTOR: usize = "__builtin_offsetof(cgltf_diffuse_transmission, diffuse_transmission_factor)"
+    OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_COLOR_FACTOR: usize = "__builtin_offsetof(cgltf_diffuse_transmission, diffuse_transmission_color_factor)"
+    OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_COLOR_TEXTURE: usize = "__builtin_offsetof(cgltf_diffuse_transmission, diffuse_transmission_color_texture)"
+    SIZEOF_ANISOTROPY: usize = "sizeof(cgltf_anisotropy)"
+    OFFSETOF_ANISOTROPY_ANISOTROPY_STRENGTH: usize = "__builtin_offsetof(cgltf_anisotropy, anisotropy_strength)"
+    OFFSETOF_ANISOTROPY_ANISOTROPY_ROTATION: usize = "__builtin_offsetof(cgltf_anisotropy, anisotropy_rotation)"
+    OFFSETOF_ANISOTROPY_ANISOTROPY_TEXTURE: usize = "__builtin_offsetof(cgltf_anisotropy, anisotropy_texture)"
+    SIZEOF_DISPERSION: usize = "sizeof(cgltf_dispersion)"
+    OFFSETOF_DISPERSION_DISPERSION: usize = "__builtin_offsetof(cgltf_dispersion, dispersion)"
+    SIZEOF_MATERIAL: usize = "sizeof(cgltf_material)"
+    OFFSETOF_MATERIAL_NAME: usize = "__builtin_offsetof(cgltf_material, name)"
+    OFFSETOF_MATERIAL_HAS_PBR_METALLIC_ROUGHNESS: usize = "__builtin_offsetof(cgltf_material, has_pbr_metallic_roughness)"
+    OFFSETOF_MATERIAL_HAS_PBR_SPECULAR_GLOSSINESS: usize = "__builtin_offsetof(cgltf_material, has_pbr_specular_glossiness)"
+    OFFSETOF_MATERIAL_HAS_CLEARCOAT: usize = "__builtin_offsetof(cgltf_material, has_clearcoat)"
+    OFFSETOF_MATERIAL_HAS_TRANSMISSION: usize = "__builtin_offsetof(cgltf_material, has_transmission)"
+    OFFSETOF_MATERIAL_HAS_VOLUME: usize = "__builtin_offsetof(cgltf_material, has_volume)"
+    OFFSETOF_MATERIAL_HAS_IOR: usize = "__builtin_offsetof(cgltf_material, has_ior)"
+    OFFSETOF_MATERIAL_HAS_SPECULAR: usize = "__builtin_offsetof(cgltf_material, has_specular)"
+    OFFSETOF_MATERIAL_HAS_SHEEN: usize = "__builtin_offsetof(cgltf_material, has_sheen)"
+    OFFSETOF_MATERIAL_HAS_EMISSIVE_STRENGTH: usize = "__builtin_offsetof(cgltf_material, has_emissive_strength)"
+    OFFSETOF_MATERIAL_HAS_IRIDESCENCE: usize = "__builtin_offsetof(cgltf_material, has_iridescence)"
+    OFFSETOF_MATERIAL_HAS_DIFFUSE_TRANSMISSION: usize = "__builtin_offsetof(cgltf_material, has_diffuse_transmission)"
+    OFFSETOF_MATERIAL_HAS_ANISOTROPY: usize = "__builtin_offsetof(cgltf_material, has_anisotropy)"
+    OFFSETOF_MATERIAL_HAS_DISPERSION: usize = "__builtin_offsetof(cgltf_material, has_dispersion)"
+    OFFSETOF_MATERIAL_PBR_METALLIC_ROUGHNESS: usize = "__builtin_offsetof(cgltf_material, pbr_metallic_roughness)"
+    OFFSETOF_MATERIAL_PBR_SPECULAR_GLOSSINESS: usize = "__builtin_offsetof(cgltf_material, pbr_specular_glossiness)"
+    OFFSETOF_MATERIAL_CLEARCOAT: usize = "__builtin_offsetof(cgltf_material, clearcoat)"
+    OFFSETOF_MATERIAL_IOR: usize = "__builtin_offsetof(cgltf_material, ior)"
+    OFFSETOF_MATERIAL_SPECULAR: usize = "__builtin_offsetof(cgltf_material, specular)"
+    OFFSETOF_MATERIAL_SHEEN: usize = "__builtin_offsetof(cgltf_material, sheen)"
+    OFFSETOF_MATERIAL_TRANSMISSION: usize = "__builtin_offsetof(cgltf_material, transmission)"
+    OFFSETOF_MATERIAL_VOLUME: usize = "__builtin_offsetof(cgltf_material, volume)"
+    OFFSETOF_MATERIAL_EMISSIVE_STRENGTH: usize = "__builtin_offsetof(cgltf_material, emissive_strength)"
+    OFFSETOF_MATERIAL_IRIDESCENCE: usize = "__builtin_offsetof(cgltf_material, iridescence)"
+    OFFSETOF_MATERIAL_DIFFUSE_TRANSMISSION: usize = "__builtin_offsetof(cgltf_material, diffuse_transmission)"
+    OFFSETOF_MATERIAL_ANISOTROPY: usize = "__builtin_offsetof(cgltf_material, anisotropy)"
+    OFFSETOF_MATERIAL_DISPERSION: usize = "__builtin_offsetof(cgltf_material, dispersion)"
+    OFFSETOF_MATERIAL_NORMAL_TEXTURE: usize = "__builtin_offsetof(cgltf_material, normal_texture)"
+    OFFSETOF_MATERIAL_OCCLUSION_TEXTURE: usize = "__builtin_offsetof(cgltf_material, occlusion_texture)"
+    OFFSETOF_MATERIAL_EMISSIVE_TEXTURE: usize = "__builtin_offsetof(cgltf_material, emissive_texture)"
+    OFFSETOF_MATERIAL_EMISSIVE_FACTOR: usize = "__builtin_offsetof(cgltf_material, emissive_factor)"
+    OFFSETOF_MATERIAL_ALPHA_MODE: usize = "__builtin_offsetof(cgltf_material, alpha_mode)"
+    OFFSETOF_MATERIAL_ALPHA_CUTOFF: usize = "__builtin_offsetof(cgltf_material, alpha_cutoff)"
+    OFFSETOF_MATERIAL_DOUBLE_SIDED: usize = "__builtin_offsetof(cgltf_material, double_sided)"
+    OFFSETOF_MATERIAL_UNLIT: usize = "__builtin_offsetof(cgltf_material, unlit)"
+    OFFSETOF_MATERIAL_EXTRAS: usize = "__builtin_offsetof(cgltf_material, extras)"
+    OFFSETOF_MATERIAL_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_material, extensions_count)"
+    OFFSETOF_MATERIAL_EXTENSIONS: usize = "__builtin_offsetof(cgltf_material, extensions)"
+    SIZEOF_MATERIAL_MAPPING: usize = "sizeof(cgltf_material_mapping)"
+    OFFSETOF_MATERIAL_MAPPING_VARIANT: usize = "__builtin_offsetof(cgltf_material_mapping, variant)"
+    OFFSETOF_MATERIAL_MAPPING_MATERIAL: usize = "__builtin_offsetof(cgltf_material_mapping, material)"
+    OFFSETOF_MATERIAL_MAPPING_EXTRAS: usize = "__builtin_offsetof(cgltf_material_mapping, extras)"
+    SIZEOF_MORPH_TARGET: usize = "sizeof(cgltf_morph_target)"
+    OFFSETOF_MORPH_TARGET_ATTRIBUTES: usize = "__builtin_offsetof(cgltf_morph_target, attributes)"
+    OFFSETOF_MORPH_TARGET_ATTRIBUTES_COUNT: usize = "__builtin_offsetof(cgltf_morph_target, attributes_count)"
+    SIZEOF_DRACO_MESH_COMPRESSION: usize = "sizeof(cgltf_draco_mesh_compression)"
+    OFFSETOF_DRACO_MESH_COMPRESSION_BUFFER_VIEW: usize = "__builtin_offsetof(cgltf_draco_mesh_compression, buffer_view)"
+    OFFSETOF_DRACO_MESH_COMPRESSION_ATTRIBUTES: usize = "__builtin_offsetof(cgltf_draco_mesh_compression, attributes)"
+    OFFSETOF_DRACO_MESH_COMPRESSION_ATTRIBUTES_COUNT: usize = "__builtin_offsetof(cgltf_draco_mesh_compression, attributes_count)"
+    SIZEOF_MESH_GPU_INSTANCING: usize = "sizeof(cgltf_mesh_gpu_instancing)"
+    OFFSETOF_MESH_GPU_INSTANCING_ATTRIBUTES: usize = "__builtin_offsetof(cgltf_mesh_gpu_instancing, attributes)"
+    OFFSETOF_MESH_GPU_INSTANCING_ATTRIBUTES_COUNT: usize = "__builtin_offsetof(cgltf_mesh_gpu_instancing, attributes_count)"
+    SIZEOF_PRIMITIVE: usize = "sizeof(cgltf_primitive)"
+    OFFSETOF_PRIMITIVE_TYPE: usize = "__builtin_offsetof(cgltf_primitive, type)"
+    OFFSETOF_PRIMITIVE_INDICES: usize = "__builtin_offsetof(cgltf_primitive, indices)"
+    OFFSETOF_PRIMITIVE_MATERIAL: usize = "__builtin_offsetof(cgltf_primitive, material)"
+    OFFSETOF_PRIMITIVE_ATTRIBUTES: usize = "__builtin_offsetof(cgltf_primitive, attributes)"
+    OFFSETOF_PRIMITIVE_ATTRIBUTES_COUNT: usize = "__builtin_offsetof(cgltf_primitive, attributes_count)"
+    OFFSETOF_PRIMITIVE_TARGETS: usize = "__builtin_offsetof(cgltf_primitive, targets)"
+    OFFSETOF_PRIMITIVE_TARGETS_COUNT: usize = "__builtin_offsetof(cgltf_primitive, targets_count)"
+    OFFSETOF_PRIMITIVE_EXTRAS: usize = "__builtin_offsetof(cgltf_primitive, extras)"
+    OFFSETOF_PRIMITIVE_HAS_DRACO_MESH_COMPRESSION: usize = "__builtin_offsetof(cgltf_primitive, has_draco_mesh_compression)"
+    OFFSETOF_PRIMITIVE_DRACO_MESH_COMPRESSION: usize = "__builtin_offsetof(cgltf_primitive, draco_mesh_compression)"
+    OFFSETOF_PRIMITIVE_MAPPINGS: usize = "__builtin_offsetof(cgltf_primitive, mappings)"
+    OFFSETOF_PRIMITIVE_MAPPINGS_COUNT: usize = "__builtin_offsetof(cgltf_primitive, mappings_count)"
+    OFFSETOF_PRIMITIVE_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_primitive, extensions_count)"
+    OFFSETOF_PRIMITIVE_EXTENSIONS: usize = "__builtin_offsetof(cgltf_primitive, extensions)"
+    SIZEOF_MESH: usize = "sizeof(cgltf_mesh)"
+    OFFSETOF_MESH_NAME: usize = "__builtin_offsetof(cgltf_mesh, name)"
+    OFFSETOF_MESH_PRIMITIVES: usize = "__builtin_offsetof(cgltf_mesh, primitives)"
+    OFFSETOF_MESH_PRIMITIVES_COUNT: usize = "__builtin_offsetof(cgltf_mesh, primitives_count)"
+    OFFSETOF_MESH_WEIGHTS: usize = "__builtin_offsetof(cgltf_mesh, weights)"
+    OFFSETOF_MESH_WEIGHTS_COUNT: usize = "__builtin_offsetof(cgltf_mesh, weights_count)"
+    OFFSETOF_MESH_TARGET_NAMES: usize = "__builtin_offsetof(cgltf_mesh, target_names)"
+    OFFSETOF_MESH_TARGET_NAMES_COUNT: usize = "__builtin_offsetof(cgltf_mesh, target_names_count)"
+    OFFSETOF_MESH_EXTRAS: usize = "__builtin_offsetof(cgltf_mesh, extras)"
+    OFFSETOF_MESH_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_mesh, extensions_count)"
+    OFFSETOF_MESH_EXTENSIONS: usize = "__builtin_offsetof(cgltf_mesh, extensions)"
+    SIZEOF_NODE: usize = "sizeof(cgltf_node)"
+    OFFSETOF_NODE_NAME: usize = "__builtin_offsetof(cgltf_node, name)"
+    OFFSETOF_NODE_PARENT: usize = "__builtin_offsetof(cgltf_node, parent)"
+    OFFSETOF_NODE_CHILDREN: usize = "__builtin_offsetof(cgltf_node, children)"
+    OFFSETOF_NODE_CHILDREN_COUNT: usize = "__builtin_offsetof(cgltf_node, children_count)"
+    OFFSETOF_NODE_SKIN: usize = "__builtin_offsetof(cgltf_node, skin)"
+    OFFSETOF_NODE_MESH: usize = "__builtin_offsetof(cgltf_node, mesh)"
+    OFFSETOF_NODE_CAMERA: usize = "__builtin_offsetof(cgltf_node, camera)"
+    OFFSETOF_NODE_LIGHT: usize = "__builtin_offsetof(cgltf_node, light)"
+    OFFSETOF_NODE_WEIGHTS: usize = "__builtin_offsetof(cgltf_node, weights)"
+    OFFSETOF_NODE_WEIGHTS_COUNT: usize = "__builtin_offsetof(cgltf_node, weights_count)"
+    OFFSETOF_NODE_HAS_TRANSLATION: usize = "__builtin_offsetof(cgltf_node, has_translation)"
+    OFFSETOF_NODE_HAS_ROTATION: usize = "__builtin_offsetof(cgltf_node, has_rotation)"
+    OFFSETOF_NODE_HAS_SCALE: usize = "__builtin_offsetof(cgltf_node, has_scale)"
+    OFFSETOF_NODE_HAS_MATRIX: usize = "__builtin_offsetof(cgltf_node, has_matrix)"
+    OFFSETOF_NODE_TRANSLATION: usize = "__builtin_offsetof(cgltf_node, translation)"
+    OFFSETOF_NODE_ROTATION: usize = "__builtin_offsetof(cgltf_node, rotation)"
+    OFFSETOF_NODE_SCALE: usize = "__builtin_offsetof(cgltf_node, scale)"
+    OFFSETOF_NODE_MATRIX: usize = "__builtin_offsetof(cgltf_node, matrix)"
+    OFFSETOF_NODE_EXTRAS: usize = "__builtin_offsetof(cgltf_node, extras)"
+    OFFSETOF_NODE_HAS_MESH_GPU_INSTANCING: usize = "__builtin_offsetof(cgltf_node, has_mesh_gpu_instancing)"
+    OFFSETOF_NODE_MESH_GPU_INSTANCING: usize = "__builtin_offsetof(cgltf_node, mesh_gpu_instancing)"
+    OFFSETOF_NODE_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_node, extensions_count)"
+    OFFSETOF_NODE_EXTENSIONS: usize = "__builtin_offsetof(cgltf_node, extensions)"
+    SIZEOF_SKIN: usize = "sizeof(cgltf_skin)"
+    OFFSETOF_SKIN_NAME: usize = "__builtin_offsetof(cgltf_skin, name)"
+    OFFSETOF_SKIN_JOINTS: usize = "__builtin_offsetof(cgltf_skin, joints)"
+    OFFSETOF_SKIN_JOINTS_COUNT: usize = "__builtin_offsetof(cgltf_skin, joints_count)"
+    OFFSETOF_SKIN_SKELETON: usize = "__builtin_offsetof(cgltf_skin, skeleton)"
+    OFFSETOF_SKIN_INVERSE_BIND_MATRICES: usize = "__builtin_offsetof(cgltf_skin, inverse_bind_matrices)"
+    OFFSETOF_SKIN_EXTRAS: usize = "__builtin_offsetof(cgltf_skin, extras)"
+    OFFSETOF_SKIN_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_skin, extensions_count)"
+    OFFSETOF_SKIN_EXTENSIONS: usize = "__builtin_offsetof(cgltf_skin, extensions)"
+    SIZEOF_CAMERA_PERSPECTIVE: usize = "sizeof(cgltf_camera_perspective)"
+    OFFSETOF_CAMERA_PERSPECTIVE_HAS_ASPECT_RATIO: usize = "__builtin_offsetof(cgltf_camera_perspective, has_aspect_ratio)"
+    OFFSETOF_CAMERA_PERSPECTIVE_ASPECT_RATIO: usize = "__builtin_offsetof(cgltf_camera_perspective, aspect_ratio)"
+    OFFSETOF_CAMERA_PERSPECTIVE_YFOV: usize = "__builtin_offsetof(cgltf_camera_perspective, yfov)"
+    OFFSETOF_CAMERA_PERSPECTIVE_HAS_ZFAR: usize = "__builtin_offsetof(cgltf_camera_perspective, has_zfar)"
+    OFFSETOF_CAMERA_PERSPECTIVE_ZFAR: usize = "__builtin_offsetof(cgltf_camera_perspective, zfar)"
+    OFFSETOF_CAMERA_PERSPECTIVE_ZNEAR: usize = "__builtin_offsetof(cgltf_camera_perspective, znear)"
+    OFFSETOF_CAMERA_PERSPECTIVE_EXTRAS: usize = "__builtin_offsetof(cgltf_camera_perspective, extras)"
+    SIZEOF_CAMERA_ORTHOGRAPHIC: usize = "sizeof(cgltf_camera_orthographic)"
+    OFFSETOF_CAMERA_ORTHOGRAPHIC_XMAG: usize = "__builtin_offsetof(cgltf_camera_orthographic, xmag)"
+    OFFSETOF_CAMERA_ORTHOGRAPHIC_YMAG: usize = "__builtin_offsetof(cgltf_camera_orthographic, ymag)"
+    OFFSETOF_CAMERA_ORTHOGRAPHIC_ZFAR: usize = "__builtin_offsetof(cgltf_camera_orthographic, zfar)"
+    OFFSETOF_CAMERA_ORTHOGRAPHIC_ZNEAR: usize = "__builtin_offsetof(cgltf_camera_orthographic, znear)"
+    OFFSETOF_CAMERA_ORTHOGRAPHIC_EXTRAS: usize = "__builtin_offsetof(cgltf_camera_orthographic, extras)"
+    SIZEOF_CAMERA: usize = "sizeof(cgltf_camera)"
+    OFFSETOF_CAMERA_NAME: usize = "__builtin_offsetof(cgltf_camera, name)"
+    OFFSETOF_CAMERA_TYPE: usize = "__builtin_offsetof(cgltf_camera, type)"
+    OFFSETOF_CAMERA_DATA: usize = "__builtin_offsetof(cgltf_camera, data)"
+    OFFSETOF_CAMERA_EXTRAS: usize = "__builtin_offsetof(cgltf_camera, extras)"
+    OFFSETOF_CAMERA_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_camera, extensions_count)"
+    OFFSETOF_CAMERA_EXTENSIONS: usize = "__builtin_offsetof(cgltf_camera, extensions)"
+    SIZEOF_CAMERA_DATA: usize = "sizeof(((cgltf_camera *)0)->data)"
+    ALIGNOF_CAMERA_DATA: usize = "__alignof__(((cgltf_camera *)0)->data)"
+    OFFSETOF_CAMERA_DATA_PERSPECTIVE: usize = "__builtin_offsetof(cgltf_camera, data.perspective) - __builtin_offsetof(cgltf_camera, data)"
+    OFFSETOF_CAMERA_DATA_ORTHOGRAPHIC: usize = "__builtin_offsetof(cgltf_camera, data.orthographic) - __builtin_offsetof(cgltf_camera, data)"
+    SIZEOF_LIGHT: usize = "sizeof(cgltf_light)"
+    OFFSETOF_LIGHT_NAME: usize = "__builtin_offsetof(cgltf_light, name)"
+    OFFSETOF_LIGHT_COLOR: usize = "__builtin_offsetof(cgltf_light, color)"
+    OFFSETOF_LIGHT_INTENSITY: usize = "__builtin_offsetof(cgltf_light, intensity)"
+    OFFSETOF_LIGHT_TYPE: usize = "__builtin_offsetof(cgltf_light, type)"
+    OFFSETOF_LIGHT_RANGE: usize = "__builtin_offsetof(cgltf_light, range)"
+    OFFSETOF_LIGHT_SPOT_INNER_CONE_ANGLE: usize = "__builtin_offsetof(cgltf_light, spot_inner_cone_angle)"
+    OFFSETOF_LIGHT_SPOT_OUTER_CONE_ANGLE: usize = "__builtin_offsetof(cgltf_light, spot_outer_cone_angle)"
+    OFFSETOF_LIGHT_EXTRAS: usize = "__builtin_offsetof(cgltf_light, extras)"
+    SIZEOF_SCENE: usize = "sizeof(cgltf_scene)"
+    OFFSETOF_SCENE_NAME: usize = "__builtin_offsetof(cgltf_scene, name)"
+    OFFSETOF_SCENE_NODES: usize = "__builtin_offsetof(cgltf_scene, nodes)"
+    OFFSETOF_SCENE_NODES_COUNT: usize = "__builtin_offsetof(cgltf_scene, nodes_count)"
+    OFFSETOF_SCENE_EXTRAS: usize = "__builtin_offsetof(cgltf_scene, extras)"
+    OFFSETOF_SCENE_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_scene, extensions_count)"
+    OFFSETOF_SCENE_EXTENSIONS: usize = "__builtin_offsetof(cgltf_scene, extensions)"
+    SIZEOF_ANIMATION_SAMPLER: usize = "sizeof(cgltf_animation_sampler)"
+    OFFSETOF_ANIMATION_SAMPLER_INPUT: usize = "__builtin_offsetof(cgltf_animation_sampler, input)"
+    OFFSETOF_ANIMATION_SAMPLER_OUTPUT: usize = "__builtin_offsetof(cgltf_animation_sampler, output)"
+    OFFSETOF_ANIMATION_SAMPLER_INTERPOLATION: usize = "__builtin_offsetof(cgltf_animation_sampler, interpolation)"
+    OFFSETOF_ANIMATION_SAMPLER_EXTRAS: usize = "__builtin_offsetof(cgltf_animation_sampler, extras)"
+    OFFSETOF_ANIMATION_SAMPLER_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_animation_sampler, extensions_count)"
+    OFFSETOF_ANIMATION_SAMPLER_EXTENSIONS: usize = "__builtin_offsetof(cgltf_animation_sampler, extensions)"
+    SIZEOF_ANIMATION_CHANNEL: usize = "sizeof(cgltf_animation_channel)"
+    OFFSETOF_ANIMATION_CHANNEL_SAMPLER: usize = "__builtin_offsetof(cgltf_animation_channel, sampler)"
+    OFFSETOF_ANIMATION_CHANNEL_TARGET_NODE: usize = "__builtin_offsetof(cgltf_animation_channel, target_node)"
+    OFFSETOF_ANIMATION_CHANNEL_TARGET_PATH: usize = "__builtin_offsetof(cgltf_animation_channel, target_path)"
+    OFFSETOF_ANIMATION_CHANNEL_EXTRAS: usize = "__builtin_offsetof(cgltf_animation_channel, extras)"
+    OFFSETOF_ANIMATION_CHANNEL_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_animation_channel, extensions_count)"
+    OFFSETOF_ANIMATION_CHANNEL_EXTENSIONS: usize = "__builtin_offsetof(cgltf_animation_channel, extensions)"
+    SIZEOF_ANIMATION: usize = "sizeof(cgltf_animation)"
+    OFFSETOF_ANIMATION_NAME: usize = "__builtin_offsetof(cgltf_animation, name)"
+    OFFSETOF_ANIMATION_SAMPLERS: usize = "__builtin_offsetof(cgltf_animation, samplers)"
+    OFFSETOF_ANIMATION_SAMPLERS_COUNT: usize = "__builtin_offsetof(cgltf_animation, samplers_count)"
+    OFFSETOF_ANIMATION_CHANNELS: usize = "__builtin_offsetof(cgltf_animation, channels)"
+    OFFSETOF_ANIMATION_CHANNELS_COUNT: usize = "__builtin_offsetof(cgltf_animation, channels_count)"
+    OFFSETOF_ANIMATION_EXTRAS: usize = "__builtin_offsetof(cgltf_animation, extras)"
+    OFFSETOF_ANIMATION_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_animation, extensions_count)"
+    OFFSETOF_ANIMATION_EXTENSIONS: usize = "__builtin_offsetof(cgltf_animation, extensions)"
+    SIZEOF_MATERIAL_VARIANT: usize = "sizeof(cgltf_material_variant)"
+    OFFSETOF_MATERIAL_VARIANT_NAME: usize = "__builtin_offsetof(cgltf_material_variant, name)"
+    OFFSETOF_MATERIAL_VARIANT_EXTRAS: usize = "__builtin_offsetof(cgltf_material_variant, extras)"
+    SIZEOF_ASSET: usize = "sizeof(cgltf_asset)"
+    OFFSETOF_ASSET_COPYRIGHT: usize = "__builtin_offsetof(cgltf_asset, copyright)"
+    OFFSETOF_ASSET_GENERATOR: usize = "__builtin_offsetof(cgltf_asset, generator)"
+    OFFSETOF_ASSET_VERSION: usize = "__builtin_offsetof(cgltf_asset, version)"
+    OFFSETOF_ASSET_MIN_VERSION: usize = "__builtin_offsetof(cgltf_asset, min_version)"
+    OFFSETOF_ASSET_EXTRAS: usize = "__builtin_offsetof(cgltf_asset, extras)"
+    OFFSETOF_ASSET_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_asset, extensions_count)"
+    OFFSETOF_ASSET_EXTENSIONS: usize = "__builtin_offsetof(cgltf_asset, extensions)"
+    SIZEOF_DATA: usize = "sizeof(cgltf_data)"
+    OFFSETOF_DATA_FILE_TYPE: usize = "__builtin_offsetof(cgltf_data, file_type)"
+    OFFSETOF_DATA_FILE_DATA: usize = "__builtin_offsetof(cgltf_data, file_data)"
+    OFFSETOF_DATA_ASSET: usize = "__builtin_offsetof(cgltf_data, asset)"
+    OFFSETOF_DATA_MESHES: usize = "__builtin_offsetof(cgltf_data, meshes)"
+    OFFSETOF_DATA_MESHES_COUNT: usize = "__builtin_offsetof(cgltf_data, meshes_count)"
+    OFFSETOF_DATA_MATERIALS: usize = "__builtin_offsetof(cgltf_data, materials)"
+    OFFSETOF_DATA_MATERIALS_COUNT: usize = "__builtin_offsetof(cgltf_data, materials_count)"
+    OFFSETOF_DATA_ACCESSORS: usize = "__builtin_offsetof(cgltf_data, accessors)"
+    OFFSETOF_DATA_ACCESSORS_COUNT: usize = "__builtin_offsetof(cgltf_data, accessors_count)"
+    OFFSETOF_DATA_BUFFER_VIEWS: usize = "__builtin_offsetof(cgltf_data, buffer_views)"
+    OFFSETOF_DATA_BUFFER_VIEWS_COUNT: usize = "__builtin_offsetof(cgltf_data, buffer_views_count)"
+    OFFSETOF_DATA_BUFFERS: usize = "__builtin_offsetof(cgltf_data, buffers)"
+    OFFSETOF_DATA_BUFFERS_COUNT: usize = "__builtin_offsetof(cgltf_data, buffers_count)"
+    OFFSETOF_DATA_IMAGES: usize = "__builtin_offsetof(cgltf_data, images)"
+    OFFSETOF_DATA_IMAGES_COUNT: usize = "__builtin_offsetof(cgltf_data, images_count)"
+    OFFSETOF_DATA_TEXTURES: usize = "__builtin_offsetof(cgltf_data, textures)"
+    OFFSETOF_DATA_TEXTURES_COUNT: usize = "__builtin_offsetof(cgltf_data, textures_count)"
+    OFFSETOF_DATA_SAMPLERS: usize = "__builtin_offsetof(cgltf_data, samplers)"
+    OFFSETOF_DATA_SAMPLERS_COUNT: usize = "__builtin_offsetof(cgltf_data, samplers_count)"
+    OFFSETOF_DATA_SKINS: usize = "__builtin_offsetof(cgltf_data, skins)"
+    OFFSETOF_DATA_SKINS_COUNT: usize = "__builtin_offsetof(cgltf_data, skins_count)"
+    OFFSETOF_DATA_CAMERAS: usize = "__builtin_offsetof(cgltf_data, cameras)"
+    OFFSETOF_DATA_CAMERAS_COUNT: usize = "__builtin_offsetof(cgltf_data, cameras_count)"
+    OFFSETOF_DATA_LIGHTS: usize = "__builtin_offsetof(cgltf_data, lights)"
+    OFFSETOF_DATA_LIGHTS_COUNT: usize = "__builtin_offsetof(cgltf_data, lights_count)"
+    OFFSETOF_DATA_NODES: usize = "__builtin_offsetof(cgltf_data, nodes)"
+    OFFSETOF_DATA_NODES_COUNT: usize = "__builtin_offsetof(cgltf_data, nodes_count)"
+    OFFSETOF_DATA_SCENES: usize = "__builtin_offsetof(cgltf_data, scenes)"
+    OFFSETOF_DATA_SCENES_COUNT: usize = "__builtin_offsetof(cgltf_data, scenes_count)"
+    OFFSETOF_DATA_SCENE: usize = "__builtin_offsetof(cgltf_data, scene)"
+    OFFSETOF_DATA_ANIMATIONS: usize = "__builtin_offsetof(cgltf_data, animations)"
+    OFFSETOF_DATA_ANIMATIONS_COUNT: usize = "__builtin_offsetof(cgltf_data, animations_count)"
+    OFFSETOF_DATA_VARIANTS: usize = "__builtin_offsetof(cgltf_data, variants)"
+    OFFSETOF_DATA_VARIANTS_COUNT: usize = "__builtin_offsetof(cgltf_data, variants_count)"
+    OFFSETOF_DATA_EXTRAS: usize = "__builtin_offsetof(cgltf_data, extras)"
+    OFFSETOF_DATA_DATA_EXTENSIONS_COUNT: usize = "__builtin_offsetof(cgltf_data, data_extensions_count)"
+    OFFSETOF_DATA_DATA_EXTENSIONS: usize = "__builtin_offsetof(cgltf_data, data_extensions)"
+    OFFSETOF_DATA_EXTENSIONS_USED: usize = "__builtin_offsetof(cgltf_data, extensions_used)"
+    OFFSETOF_DATA_EXTENSIONS_USED_COUNT: usize = "__builtin_offsetof(cgltf_data, extensions_used_count)"
+    OFFSETOF_DATA_EXTENSIONS_REQUIRED: usize = "__builtin_offsetof(cgltf_data, extensions_required)"
+    OFFSETOF_DATA_EXTENSIONS_REQUIRED_COUNT: usize = "__builtin_offsetof(cgltf_data, extensions_required_count)"
+    OFFSETOF_DATA_JSON: usize = "__builtin_offsetof(cgltf_data, json)"
+    OFFSETOF_DATA_JSON_SIZE: usize = "__builtin_offsetof(cgltf_data, json_size)"
+    OFFSETOF_DATA_BIN: usize = "__builtin_offsetof(cgltf_data, bin)"
+    OFFSETOF_DATA_BIN_SIZE: usize = "__builtin_offsetof(cgltf_data, bin_size)"
+    OFFSETOF_DATA_MEMORY: usize = "__builtin_offsetof(cgltf_data, memory)"
+    OFFSETOF_DATA_FILE: usize = "__builtin_offsetof(cgltf_data, file)"
+
+@assert(sizeof(MemoryOptions) == SIZEOF_MEMORY_OPTIONS, "MemoryOptions must match cgltf_memory_options")
+@assert(offsetof(MemoryOptions, alloc_func) == OFFSETOF_MEMORY_OPTIONS_ALLOC_FUNC, "cgltf_memory_options.alloc_func moved")
+@assert(offsetof(MemoryOptions, free_func) == OFFSETOF_MEMORY_OPTIONS_FREE_FUNC, "cgltf_memory_options.free_func moved")
+@assert(offsetof(MemoryOptions, user_data) == OFFSETOF_MEMORY_OPTIONS_USER_DATA, "cgltf_memory_options.user_data moved")
+@assert(sizeof(FileOptions) == SIZEOF_FILE_OPTIONS, "FileOptions must match cgltf_file_options")
+@assert(offsetof(FileOptions, read) == OFFSETOF_FILE_OPTIONS_READ, "cgltf_file_options.read moved")
+@assert(offsetof(FileOptions, release) == OFFSETOF_FILE_OPTIONS_RELEASE, "cgltf_file_options.release moved")
+@assert(offsetof(FileOptions, user_data) == OFFSETOF_FILE_OPTIONS_USER_DATA, "cgltf_file_options.user_data moved")
+@assert(sizeof(Options) == SIZEOF_OPTIONS, "Options must match cgltf_options")
+@assert(offsetof(Options, `type`) == OFFSETOF_OPTIONS_TYPE, "cgltf_options.type moved")
+@assert(offsetof(Options, json_token_count) == OFFSETOF_OPTIONS_JSON_TOKEN_COUNT, "cgltf_options.json_token_count moved")
+@assert(offsetof(Options, memory) == OFFSETOF_OPTIONS_MEMORY, "cgltf_options.memory moved")
+@assert(offsetof(Options, file) == OFFSETOF_OPTIONS_FILE, "cgltf_options.file moved")
+@assert(sizeof(Extras) == SIZEOF_EXTRAS, "Extras must match cgltf_extras")
+@assert(offsetof(Extras, start_offset) == OFFSETOF_EXTRAS_START_OFFSET, "cgltf_extras.start_offset moved")
+@assert(offsetof(Extras, end_offset) == OFFSETOF_EXTRAS_END_OFFSET, "cgltf_extras.end_offset moved")
+@assert(offsetof(Extras, data) == OFFSETOF_EXTRAS_DATA, "cgltf_extras.data moved")
+@assert(sizeof(Extension) == SIZEOF_EXTENSION, "Extension must match cgltf_extension")
+@assert(offsetof(Extension, name) == OFFSETOF_EXTENSION_NAME, "cgltf_extension.name moved")
+@assert(offsetof(Extension, data) == OFFSETOF_EXTENSION_DATA, "cgltf_extension.data moved")
+@assert(sizeof(Buffer) == SIZEOF_BUFFER, "Buffer must match cgltf_buffer")
+@assert(offsetof(Buffer, name) == OFFSETOF_BUFFER_NAME, "cgltf_buffer.name moved")
+@assert(offsetof(Buffer, size) == OFFSETOF_BUFFER_SIZE, "cgltf_buffer.size moved")
+@assert(offsetof(Buffer, uri) == OFFSETOF_BUFFER_URI, "cgltf_buffer.uri moved")
+@assert(offsetof(Buffer, data) == OFFSETOF_BUFFER_DATA, "cgltf_buffer.data moved")
+@assert(offsetof(Buffer, data_free_method) == OFFSETOF_BUFFER_DATA_FREE_METHOD, "cgltf_buffer.data_free_method moved")
+@assert(offsetof(Buffer, extras) == OFFSETOF_BUFFER_EXTRAS, "cgltf_buffer.extras moved")
+@assert(offsetof(Buffer, extensions_count) == OFFSETOF_BUFFER_EXTENSIONS_COUNT, "cgltf_buffer.extensions_count moved")
+@assert(offsetof(Buffer, extensions) == OFFSETOF_BUFFER_EXTENSIONS, "cgltf_buffer.extensions moved")
+@assert(sizeof(MeshoptCompression) == SIZEOF_MESHOPT_COMPRESSION, "MeshoptCompression must match cgltf_meshopt_compression")
+@assert(offsetof(MeshoptCompression, buffer) == OFFSETOF_MESHOPT_COMPRESSION_BUFFER, "cgltf_meshopt_compression.buffer moved")
+@assert(offsetof(MeshoptCompression, offset) == OFFSETOF_MESHOPT_COMPRESSION_OFFSET, "cgltf_meshopt_compression.offset moved")
+@assert(offsetof(MeshoptCompression, size) == OFFSETOF_MESHOPT_COMPRESSION_SIZE, "cgltf_meshopt_compression.size moved")
+@assert(offsetof(MeshoptCompression, stride) == OFFSETOF_MESHOPT_COMPRESSION_STRIDE, "cgltf_meshopt_compression.stride moved")
+@assert(offsetof(MeshoptCompression, count) == OFFSETOF_MESHOPT_COMPRESSION_COUNT, "cgltf_meshopt_compression.count moved")
+@assert(offsetof(MeshoptCompression, mode) == OFFSETOF_MESHOPT_COMPRESSION_MODE, "cgltf_meshopt_compression.mode moved")
+@assert(offsetof(MeshoptCompression, filter) == OFFSETOF_MESHOPT_COMPRESSION_FILTER, "cgltf_meshopt_compression.filter moved")
+@assert(sizeof(BufferView) == SIZEOF_BUFFER_VIEW, "BufferView must match cgltf_buffer_view")
+@assert(offsetof(BufferView, name) == OFFSETOF_BUFFER_VIEW_NAME, "cgltf_buffer_view.name moved")
+@assert(offsetof(BufferView, buffer) == OFFSETOF_BUFFER_VIEW_BUFFER, "cgltf_buffer_view.buffer moved")
+@assert(offsetof(BufferView, offset) == OFFSETOF_BUFFER_VIEW_OFFSET, "cgltf_buffer_view.offset moved")
+@assert(offsetof(BufferView, size) == OFFSETOF_BUFFER_VIEW_SIZE, "cgltf_buffer_view.size moved")
+@assert(offsetof(BufferView, stride) == OFFSETOF_BUFFER_VIEW_STRIDE, "cgltf_buffer_view.stride moved")
+@assert(offsetof(BufferView, `type`) == OFFSETOF_BUFFER_VIEW_TYPE, "cgltf_buffer_view.type moved")
+@assert(offsetof(BufferView, data) == OFFSETOF_BUFFER_VIEW_DATA, "cgltf_buffer_view.data moved")
+@assert(offsetof(BufferView, has_meshopt_compression) == OFFSETOF_BUFFER_VIEW_HAS_MESHOPT_COMPRESSION, "cgltf_buffer_view.has_meshopt_compression moved")
+@assert(offsetof(BufferView, meshopt_compression) == OFFSETOF_BUFFER_VIEW_MESHOPT_COMPRESSION, "cgltf_buffer_view.meshopt_compression moved")
+@assert(offsetof(BufferView, extras) == OFFSETOF_BUFFER_VIEW_EXTRAS, "cgltf_buffer_view.extras moved")
+@assert(offsetof(BufferView, extensions_count) == OFFSETOF_BUFFER_VIEW_EXTENSIONS_COUNT, "cgltf_buffer_view.extensions_count moved")
+@assert(offsetof(BufferView, extensions) == OFFSETOF_BUFFER_VIEW_EXTENSIONS, "cgltf_buffer_view.extensions moved")
+@assert(sizeof(AccessorSparse) == SIZEOF_ACCESSOR_SPARSE, "AccessorSparse must match cgltf_accessor_sparse")
+@assert(offsetof(AccessorSparse, count) == OFFSETOF_ACCESSOR_SPARSE_COUNT, "cgltf_accessor_sparse.count moved")
+@assert(offsetof(AccessorSparse, indices_buffer_view) == OFFSETOF_ACCESSOR_SPARSE_INDICES_BUFFER_VIEW, "cgltf_accessor_sparse.indices_buffer_view moved")
+@assert(offsetof(AccessorSparse, indices_byte_offset) == OFFSETOF_ACCESSOR_SPARSE_INDICES_BYTE_OFFSET, "cgltf_accessor_sparse.indices_byte_offset moved")
+@assert(offsetof(AccessorSparse, indices_component_type) == OFFSETOF_ACCESSOR_SPARSE_INDICES_COMPONENT_TYPE, "cgltf_accessor_sparse.indices_component_type moved")
+@assert(offsetof(AccessorSparse, values_buffer_view) == OFFSETOF_ACCESSOR_SPARSE_VALUES_BUFFER_VIEW, "cgltf_accessor_sparse.values_buffer_view moved")
+@assert(offsetof(AccessorSparse, values_byte_offset) == OFFSETOF_ACCESSOR_SPARSE_VALUES_BYTE_OFFSET, "cgltf_accessor_sparse.values_byte_offset moved")
+@assert(sizeof(Accessor) == SIZEOF_ACCESSOR, "Accessor must match cgltf_accessor")
+@assert(offsetof(Accessor, name) == OFFSETOF_ACCESSOR_NAME, "cgltf_accessor.name moved")
+@assert(offsetof(Accessor, component_type) == OFFSETOF_ACCESSOR_COMPONENT_TYPE, "cgltf_accessor.component_type moved")
+@assert(offsetof(Accessor, normalized) == OFFSETOF_ACCESSOR_NORMALIZED, "cgltf_accessor.normalized moved")
+@assert(offsetof(Accessor, `type`) == OFFSETOF_ACCESSOR_TYPE, "cgltf_accessor.type moved")
+@assert(offsetof(Accessor, offset) == OFFSETOF_ACCESSOR_OFFSET, "cgltf_accessor.offset moved")
+@assert(offsetof(Accessor, count) == OFFSETOF_ACCESSOR_COUNT, "cgltf_accessor.count moved")
+@assert(offsetof(Accessor, stride) == OFFSETOF_ACCESSOR_STRIDE, "cgltf_accessor.stride moved")
+@assert(offsetof(Accessor, buffer_view) == OFFSETOF_ACCESSOR_BUFFER_VIEW, "cgltf_accessor.buffer_view moved")
+@assert(offsetof(Accessor, has_min) == OFFSETOF_ACCESSOR_HAS_MIN, "cgltf_accessor.has_min moved")
+@assert(offsetof(Accessor, min) == OFFSETOF_ACCESSOR_MIN, "cgltf_accessor.min moved")
+@assert(offsetof(Accessor, has_max) == OFFSETOF_ACCESSOR_HAS_MAX, "cgltf_accessor.has_max moved")
+@assert(offsetof(Accessor, max) == OFFSETOF_ACCESSOR_MAX, "cgltf_accessor.max moved")
+@assert(offsetof(Accessor, is_sparse) == OFFSETOF_ACCESSOR_IS_SPARSE, "cgltf_accessor.is_sparse moved")
+@assert(offsetof(Accessor, sparse) == OFFSETOF_ACCESSOR_SPARSE, "cgltf_accessor.sparse moved")
+@assert(offsetof(Accessor, extras) == OFFSETOF_ACCESSOR_EXTRAS, "cgltf_accessor.extras moved")
+@assert(offsetof(Accessor, extensions_count) == OFFSETOF_ACCESSOR_EXTENSIONS_COUNT, "cgltf_accessor.extensions_count moved")
+@assert(offsetof(Accessor, extensions) == OFFSETOF_ACCESSOR_EXTENSIONS, "cgltf_accessor.extensions moved")
+@assert(sizeof(Attribute) == SIZEOF_ATTRIBUTE, "Attribute must match cgltf_attribute")
+@assert(offsetof(Attribute, name) == OFFSETOF_ATTRIBUTE_NAME, "cgltf_attribute.name moved")
+@assert(offsetof(Attribute, `type`) == OFFSETOF_ATTRIBUTE_TYPE, "cgltf_attribute.type moved")
+@assert(offsetof(Attribute, index) == OFFSETOF_ATTRIBUTE_INDEX, "cgltf_attribute.index moved")
+@assert(offsetof(Attribute, data) == OFFSETOF_ATTRIBUTE_DATA, "cgltf_attribute.data moved")
+@assert(sizeof(Image) == SIZEOF_IMAGE, "Image must match cgltf_image")
+@assert(offsetof(Image, name) == OFFSETOF_IMAGE_NAME, "cgltf_image.name moved")
+@assert(offsetof(Image, uri) == OFFSETOF_IMAGE_URI, "cgltf_image.uri moved")
+@assert(offsetof(Image, buffer_view) == OFFSETOF_IMAGE_BUFFER_VIEW, "cgltf_image.buffer_view moved")
+@assert(offsetof(Image, mime_type) == OFFSETOF_IMAGE_MIME_TYPE, "cgltf_image.mime_type moved")
+@assert(offsetof(Image, extras) == OFFSETOF_IMAGE_EXTRAS, "cgltf_image.extras moved")
+@assert(offsetof(Image, extensions_count) == OFFSETOF_IMAGE_EXTENSIONS_COUNT, "cgltf_image.extensions_count moved")
+@assert(offsetof(Image, extensions) == OFFSETOF_IMAGE_EXTENSIONS, "cgltf_image.extensions moved")
+@assert(sizeof(Sampler) == SIZEOF_SAMPLER, "Sampler must match cgltf_sampler")
+@assert(offsetof(Sampler, name) == OFFSETOF_SAMPLER_NAME, "cgltf_sampler.name moved")
+@assert(offsetof(Sampler, mag_filter) == OFFSETOF_SAMPLER_MAG_FILTER, "cgltf_sampler.mag_filter moved")
+@assert(offsetof(Sampler, min_filter) == OFFSETOF_SAMPLER_MIN_FILTER, "cgltf_sampler.min_filter moved")
+@assert(offsetof(Sampler, wrap_s) == OFFSETOF_SAMPLER_WRAP_S, "cgltf_sampler.wrap_s moved")
+@assert(offsetof(Sampler, wrap_t) == OFFSETOF_SAMPLER_WRAP_T, "cgltf_sampler.wrap_t moved")
+@assert(offsetof(Sampler, extras) == OFFSETOF_SAMPLER_EXTRAS, "cgltf_sampler.extras moved")
+@assert(offsetof(Sampler, extensions_count) == OFFSETOF_SAMPLER_EXTENSIONS_COUNT, "cgltf_sampler.extensions_count moved")
+@assert(offsetof(Sampler, extensions) == OFFSETOF_SAMPLER_EXTENSIONS, "cgltf_sampler.extensions moved")
+@assert(sizeof(Texture) == SIZEOF_TEXTURE, "Texture must match cgltf_texture")
+@assert(offsetof(Texture, name) == OFFSETOF_TEXTURE_NAME, "cgltf_texture.name moved")
+@assert(offsetof(Texture, image) == OFFSETOF_TEXTURE_IMAGE, "cgltf_texture.image moved")
+@assert(offsetof(Texture, sampler) == OFFSETOF_TEXTURE_SAMPLER, "cgltf_texture.sampler moved")
+@assert(offsetof(Texture, has_basisu) == OFFSETOF_TEXTURE_HAS_BASISU, "cgltf_texture.has_basisu moved")
+@assert(offsetof(Texture, basisu_image) == OFFSETOF_TEXTURE_BASISU_IMAGE, "cgltf_texture.basisu_image moved")
+@assert(offsetof(Texture, has_webp) == OFFSETOF_TEXTURE_HAS_WEBP, "cgltf_texture.has_webp moved")
+@assert(offsetof(Texture, webp_image) == OFFSETOF_TEXTURE_WEBP_IMAGE, "cgltf_texture.webp_image moved")
+@assert(offsetof(Texture, extras) == OFFSETOF_TEXTURE_EXTRAS, "cgltf_texture.extras moved")
+@assert(offsetof(Texture, extensions_count) == OFFSETOF_TEXTURE_EXTENSIONS_COUNT, "cgltf_texture.extensions_count moved")
+@assert(offsetof(Texture, extensions) == OFFSETOF_TEXTURE_EXTENSIONS, "cgltf_texture.extensions moved")
+@assert(sizeof(TextureTransform) == SIZEOF_TEXTURE_TRANSFORM, "TextureTransform must match cgltf_texture_transform")
+@assert(offsetof(TextureTransform, offset) == OFFSETOF_TEXTURE_TRANSFORM_OFFSET, "cgltf_texture_transform.offset moved")
+@assert(offsetof(TextureTransform, rotation) == OFFSETOF_TEXTURE_TRANSFORM_ROTATION, "cgltf_texture_transform.rotation moved")
+@assert(offsetof(TextureTransform, scale) == OFFSETOF_TEXTURE_TRANSFORM_SCALE, "cgltf_texture_transform.scale moved")
+@assert(offsetof(TextureTransform, has_texcoord) == OFFSETOF_TEXTURE_TRANSFORM_HAS_TEXCOORD, "cgltf_texture_transform.has_texcoord moved")
+@assert(offsetof(TextureTransform, texcoord) == OFFSETOF_TEXTURE_TRANSFORM_TEXCOORD, "cgltf_texture_transform.texcoord moved")
+@assert(sizeof(TextureView) == SIZEOF_TEXTURE_VIEW, "TextureView must match cgltf_texture_view")
+@assert(offsetof(TextureView, texture) == OFFSETOF_TEXTURE_VIEW_TEXTURE, "cgltf_texture_view.texture moved")
+@assert(offsetof(TextureView, texcoord) == OFFSETOF_TEXTURE_VIEW_TEXCOORD, "cgltf_texture_view.texcoord moved")
+@assert(offsetof(TextureView, scale) == OFFSETOF_TEXTURE_VIEW_SCALE, "cgltf_texture_view.scale moved")
+@assert(offsetof(TextureView, has_transform) == OFFSETOF_TEXTURE_VIEW_HAS_TRANSFORM, "cgltf_texture_view.has_transform moved")
+@assert(offsetof(TextureView, transform) == OFFSETOF_TEXTURE_VIEW_TRANSFORM, "cgltf_texture_view.transform moved")
+@assert(sizeof(PbrMetallicRoughness) == SIZEOF_PBR_METALLIC_ROUGHNESS, "PbrMetallicRoughness must match cgltf_pbr_metallic_roughness")
+@assert(offsetof(PbrMetallicRoughness, base_color_texture) == OFFSETOF_PBR_METALLIC_ROUGHNESS_BASE_COLOR_TEXTURE, "cgltf_pbr_metallic_roughness.base_color_texture moved")
+@assert(offsetof(PbrMetallicRoughness, metallic_roughness_texture) == OFFSETOF_PBR_METALLIC_ROUGHNESS_METALLIC_ROUGHNESS_TEXTURE, "cgltf_pbr_metallic_roughness.metallic_roughness_texture moved")
+@assert(offsetof(PbrMetallicRoughness, base_color_factor) == OFFSETOF_PBR_METALLIC_ROUGHNESS_BASE_COLOR_FACTOR, "cgltf_pbr_metallic_roughness.base_color_factor moved")
+@assert(offsetof(PbrMetallicRoughness, metallic_factor) == OFFSETOF_PBR_METALLIC_ROUGHNESS_METALLIC_FACTOR, "cgltf_pbr_metallic_roughness.metallic_factor moved")
+@assert(offsetof(PbrMetallicRoughness, roughness_factor) == OFFSETOF_PBR_METALLIC_ROUGHNESS_ROUGHNESS_FACTOR, "cgltf_pbr_metallic_roughness.roughness_factor moved")
+@assert(sizeof(PbrSpecularGlossiness) == SIZEOF_PBR_SPECULAR_GLOSSINESS, "PbrSpecularGlossiness must match cgltf_pbr_specular_glossiness")
+@assert(offsetof(PbrSpecularGlossiness, diffuse_texture) == OFFSETOF_PBR_SPECULAR_GLOSSINESS_DIFFUSE_TEXTURE, "cgltf_pbr_specular_glossiness.diffuse_texture moved")
+@assert(offsetof(PbrSpecularGlossiness, specular_glossiness_texture) == OFFSETOF_PBR_SPECULAR_GLOSSINESS_SPECULAR_GLOSSINESS_TEXTURE, "cgltf_pbr_specular_glossiness.specular_glossiness_texture moved")
+@assert(offsetof(PbrSpecularGlossiness, diffuse_factor) == OFFSETOF_PBR_SPECULAR_GLOSSINESS_DIFFUSE_FACTOR, "cgltf_pbr_specular_glossiness.diffuse_factor moved")
+@assert(offsetof(PbrSpecularGlossiness, specular_factor) == OFFSETOF_PBR_SPECULAR_GLOSSINESS_SPECULAR_FACTOR, "cgltf_pbr_specular_glossiness.specular_factor moved")
+@assert(offsetof(PbrSpecularGlossiness, glossiness_factor) == OFFSETOF_PBR_SPECULAR_GLOSSINESS_GLOSSINESS_FACTOR, "cgltf_pbr_specular_glossiness.glossiness_factor moved")
+@assert(sizeof(Clearcoat) == SIZEOF_CLEARCOAT, "Clearcoat must match cgltf_clearcoat")
+@assert(offsetof(Clearcoat, clearcoat_texture) == OFFSETOF_CLEARCOAT_CLEARCOAT_TEXTURE, "cgltf_clearcoat.clearcoat_texture moved")
+@assert(offsetof(Clearcoat, clearcoat_roughness_texture) == OFFSETOF_CLEARCOAT_CLEARCOAT_ROUGHNESS_TEXTURE, "cgltf_clearcoat.clearcoat_roughness_texture moved")
+@assert(offsetof(Clearcoat, clearcoat_normal_texture) == OFFSETOF_CLEARCOAT_CLEARCOAT_NORMAL_TEXTURE, "cgltf_clearcoat.clearcoat_normal_texture moved")
+@assert(offsetof(Clearcoat, clearcoat_factor) == OFFSETOF_CLEARCOAT_CLEARCOAT_FACTOR, "cgltf_clearcoat.clearcoat_factor moved")
+@assert(offsetof(Clearcoat, clearcoat_roughness_factor) == OFFSETOF_CLEARCOAT_CLEARCOAT_ROUGHNESS_FACTOR, "cgltf_clearcoat.clearcoat_roughness_factor moved")
+@assert(sizeof(Transmission) == SIZEOF_TRANSMISSION, "Transmission must match cgltf_transmission")
+@assert(offsetof(Transmission, transmission_texture) == OFFSETOF_TRANSMISSION_TRANSMISSION_TEXTURE, "cgltf_transmission.transmission_texture moved")
+@assert(offsetof(Transmission, transmission_factor) == OFFSETOF_TRANSMISSION_TRANSMISSION_FACTOR, "cgltf_transmission.transmission_factor moved")
+@assert(sizeof(Ior) == SIZEOF_IOR, "Ior must match cgltf_ior")
+@assert(offsetof(Ior, ior) == OFFSETOF_IOR_IOR, "cgltf_ior.ior moved")
+@assert(sizeof(Specular) == SIZEOF_SPECULAR, "Specular must match cgltf_specular")
+@assert(offsetof(Specular, specular_texture) == OFFSETOF_SPECULAR_SPECULAR_TEXTURE, "cgltf_specular.specular_texture moved")
+@assert(offsetof(Specular, specular_color_texture) == OFFSETOF_SPECULAR_SPECULAR_COLOR_TEXTURE, "cgltf_specular.specular_color_texture moved")
+@assert(offsetof(Specular, specular_color_factor) == OFFSETOF_SPECULAR_SPECULAR_COLOR_FACTOR, "cgltf_specular.specular_color_factor moved")
+@assert(offsetof(Specular, specular_factor) == OFFSETOF_SPECULAR_SPECULAR_FACTOR, "cgltf_specular.specular_factor moved")
+@assert(sizeof(Volume) == SIZEOF_VOLUME, "Volume must match cgltf_volume")
+@assert(offsetof(Volume, thickness_texture) == OFFSETOF_VOLUME_THICKNESS_TEXTURE, "cgltf_volume.thickness_texture moved")
+@assert(offsetof(Volume, thickness_factor) == OFFSETOF_VOLUME_THICKNESS_FACTOR, "cgltf_volume.thickness_factor moved")
+@assert(offsetof(Volume, attenuation_color) == OFFSETOF_VOLUME_ATTENUATION_COLOR, "cgltf_volume.attenuation_color moved")
+@assert(offsetof(Volume, attenuation_distance) == OFFSETOF_VOLUME_ATTENUATION_DISTANCE, "cgltf_volume.attenuation_distance moved")
+@assert(sizeof(Sheen) == SIZEOF_SHEEN, "Sheen must match cgltf_sheen")
+@assert(offsetof(Sheen, sheen_color_texture) == OFFSETOF_SHEEN_SHEEN_COLOR_TEXTURE, "cgltf_sheen.sheen_color_texture moved")
+@assert(offsetof(Sheen, sheen_color_factor) == OFFSETOF_SHEEN_SHEEN_COLOR_FACTOR, "cgltf_sheen.sheen_color_factor moved")
+@assert(offsetof(Sheen, sheen_roughness_texture) == OFFSETOF_SHEEN_SHEEN_ROUGHNESS_TEXTURE, "cgltf_sheen.sheen_roughness_texture moved")
+@assert(offsetof(Sheen, sheen_roughness_factor) == OFFSETOF_SHEEN_SHEEN_ROUGHNESS_FACTOR, "cgltf_sheen.sheen_roughness_factor moved")
+@assert(sizeof(EmissiveStrength) == SIZEOF_EMISSIVE_STRENGTH, "EmissiveStrength must match cgltf_emissive_strength")
+@assert(offsetof(EmissiveStrength, emissive_strength) == OFFSETOF_EMISSIVE_STRENGTH_EMISSIVE_STRENGTH, "cgltf_emissive_strength.emissive_strength moved")
+@assert(sizeof(Iridescence) == SIZEOF_IRIDESCENCE, "Iridescence must match cgltf_iridescence")
+@assert(offsetof(Iridescence, iridescence_factor) == OFFSETOF_IRIDESCENCE_IRIDESCENCE_FACTOR, "cgltf_iridescence.iridescence_factor moved")
+@assert(offsetof(Iridescence, iridescence_texture) == OFFSETOF_IRIDESCENCE_IRIDESCENCE_TEXTURE, "cgltf_iridescence.iridescence_texture moved")
+@assert(offsetof(Iridescence, iridescence_ior) == OFFSETOF_IRIDESCENCE_IRIDESCENCE_IOR, "cgltf_iridescence.iridescence_ior moved")
+@assert(offsetof(Iridescence, iridescence_thickness_min) == OFFSETOF_IRIDESCENCE_IRIDESCENCE_THICKNESS_MIN, "cgltf_iridescence.iridescence_thickness_min moved")
+@assert(offsetof(Iridescence, iridescence_thickness_max) == OFFSETOF_IRIDESCENCE_IRIDESCENCE_THICKNESS_MAX, "cgltf_iridescence.iridescence_thickness_max moved")
+@assert(offsetof(Iridescence, iridescence_thickness_texture) == OFFSETOF_IRIDESCENCE_IRIDESCENCE_THICKNESS_TEXTURE, "cgltf_iridescence.iridescence_thickness_texture moved")
+@assert(sizeof(DiffuseTransmission) == SIZEOF_DIFFUSE_TRANSMISSION, "DiffuseTransmission must match cgltf_diffuse_transmission")
+@assert(offsetof(DiffuseTransmission, diffuse_transmission_texture) == OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_TEXTURE, "cgltf_diffuse_transmission.diffuse_transmission_texture moved")
+@assert(offsetof(DiffuseTransmission, diffuse_transmission_factor) == OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_FACTOR, "cgltf_diffuse_transmission.diffuse_transmission_factor moved")
+@assert(offsetof(DiffuseTransmission, diffuse_transmission_color_factor) == OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_COLOR_FACTOR, "cgltf_diffuse_transmission.diffuse_transmission_color_factor moved")
+@assert(offsetof(DiffuseTransmission, diffuse_transmission_color_texture) == OFFSETOF_DIFFUSE_TRANSMISSION_DIFFUSE_TRANSMISSION_COLOR_TEXTURE, "cgltf_diffuse_transmission.diffuse_transmission_color_texture moved")
+@assert(sizeof(Anisotropy) == SIZEOF_ANISOTROPY, "Anisotropy must match cgltf_anisotropy")
+@assert(offsetof(Anisotropy, anisotropy_strength) == OFFSETOF_ANISOTROPY_ANISOTROPY_STRENGTH, "cgltf_anisotropy.anisotropy_strength moved")
+@assert(offsetof(Anisotropy, anisotropy_rotation) == OFFSETOF_ANISOTROPY_ANISOTROPY_ROTATION, "cgltf_anisotropy.anisotropy_rotation moved")
+@assert(offsetof(Anisotropy, anisotropy_texture) == OFFSETOF_ANISOTROPY_ANISOTROPY_TEXTURE, "cgltf_anisotropy.anisotropy_texture moved")
+@assert(sizeof(Dispersion) == SIZEOF_DISPERSION, "Dispersion must match cgltf_dispersion")
+@assert(offsetof(Dispersion, dispersion) == OFFSETOF_DISPERSION_DISPERSION, "cgltf_dispersion.dispersion moved")
+@assert(sizeof(Material) == SIZEOF_MATERIAL, "Material must match cgltf_material")
+@assert(offsetof(Material, name) == OFFSETOF_MATERIAL_NAME, "cgltf_material.name moved")
+@assert(offsetof(Material, has_pbr_metallic_roughness) == OFFSETOF_MATERIAL_HAS_PBR_METALLIC_ROUGHNESS, "cgltf_material.has_pbr_metallic_roughness moved")
+@assert(offsetof(Material, has_pbr_specular_glossiness) == OFFSETOF_MATERIAL_HAS_PBR_SPECULAR_GLOSSINESS, "cgltf_material.has_pbr_specular_glossiness moved")
+@assert(offsetof(Material, has_clearcoat) == OFFSETOF_MATERIAL_HAS_CLEARCOAT, "cgltf_material.has_clearcoat moved")
+@assert(offsetof(Material, has_transmission) == OFFSETOF_MATERIAL_HAS_TRANSMISSION, "cgltf_material.has_transmission moved")
+@assert(offsetof(Material, has_volume) == OFFSETOF_MATERIAL_HAS_VOLUME, "cgltf_material.has_volume moved")
+@assert(offsetof(Material, has_ior) == OFFSETOF_MATERIAL_HAS_IOR, "cgltf_material.has_ior moved")
+@assert(offsetof(Material, has_specular) == OFFSETOF_MATERIAL_HAS_SPECULAR, "cgltf_material.has_specular moved")
+@assert(offsetof(Material, has_sheen) == OFFSETOF_MATERIAL_HAS_SHEEN, "cgltf_material.has_sheen moved")
+@assert(offsetof(Material, has_emissive_strength) == OFFSETOF_MATERIAL_HAS_EMISSIVE_STRENGTH, "cgltf_material.has_emissive_strength moved")
+@assert(offsetof(Material, has_iridescence) == OFFSETOF_MATERIAL_HAS_IRIDESCENCE, "cgltf_material.has_iridescence moved")
+@assert(offsetof(Material, has_diffuse_transmission) == OFFSETOF_MATERIAL_HAS_DIFFUSE_TRANSMISSION, "cgltf_material.has_diffuse_transmission moved")
+@assert(offsetof(Material, has_anisotropy) == OFFSETOF_MATERIAL_HAS_ANISOTROPY, "cgltf_material.has_anisotropy moved")
+@assert(offsetof(Material, has_dispersion) == OFFSETOF_MATERIAL_HAS_DISPERSION, "cgltf_material.has_dispersion moved")
+@assert(offsetof(Material, pbr_metallic_roughness) == OFFSETOF_MATERIAL_PBR_METALLIC_ROUGHNESS, "cgltf_material.pbr_metallic_roughness moved")
+@assert(offsetof(Material, pbr_specular_glossiness) == OFFSETOF_MATERIAL_PBR_SPECULAR_GLOSSINESS, "cgltf_material.pbr_specular_glossiness moved")
+@assert(offsetof(Material, clearcoat) == OFFSETOF_MATERIAL_CLEARCOAT, "cgltf_material.clearcoat moved")
+@assert(offsetof(Material, ior) == OFFSETOF_MATERIAL_IOR, "cgltf_material.ior moved")
+@assert(offsetof(Material, specular) == OFFSETOF_MATERIAL_SPECULAR, "cgltf_material.specular moved")
+@assert(offsetof(Material, sheen) == OFFSETOF_MATERIAL_SHEEN, "cgltf_material.sheen moved")
+@assert(offsetof(Material, transmission) == OFFSETOF_MATERIAL_TRANSMISSION, "cgltf_material.transmission moved")
+@assert(offsetof(Material, volume) == OFFSETOF_MATERIAL_VOLUME, "cgltf_material.volume moved")
+@assert(offsetof(Material, emissive_strength) == OFFSETOF_MATERIAL_EMISSIVE_STRENGTH, "cgltf_material.emissive_strength moved")
+@assert(offsetof(Material, iridescence) == OFFSETOF_MATERIAL_IRIDESCENCE, "cgltf_material.iridescence moved")
+@assert(offsetof(Material, diffuse_transmission) == OFFSETOF_MATERIAL_DIFFUSE_TRANSMISSION, "cgltf_material.diffuse_transmission moved")
+@assert(offsetof(Material, anisotropy) == OFFSETOF_MATERIAL_ANISOTROPY, "cgltf_material.anisotropy moved")
+@assert(offsetof(Material, dispersion) == OFFSETOF_MATERIAL_DISPERSION, "cgltf_material.dispersion moved")
+@assert(offsetof(Material, normal_texture) == OFFSETOF_MATERIAL_NORMAL_TEXTURE, "cgltf_material.normal_texture moved")
+@assert(offsetof(Material, occlusion_texture) == OFFSETOF_MATERIAL_OCCLUSION_TEXTURE, "cgltf_material.occlusion_texture moved")
+@assert(offsetof(Material, emissive_texture) == OFFSETOF_MATERIAL_EMISSIVE_TEXTURE, "cgltf_material.emissive_texture moved")
+@assert(offsetof(Material, emissive_factor) == OFFSETOF_MATERIAL_EMISSIVE_FACTOR, "cgltf_material.emissive_factor moved")
+@assert(offsetof(Material, alpha_mode) == OFFSETOF_MATERIAL_ALPHA_MODE, "cgltf_material.alpha_mode moved")
+@assert(offsetof(Material, alpha_cutoff) == OFFSETOF_MATERIAL_ALPHA_CUTOFF, "cgltf_material.alpha_cutoff moved")
+@assert(offsetof(Material, double_sided) == OFFSETOF_MATERIAL_DOUBLE_SIDED, "cgltf_material.double_sided moved")
+@assert(offsetof(Material, unlit) == OFFSETOF_MATERIAL_UNLIT, "cgltf_material.unlit moved")
+@assert(offsetof(Material, extras) == OFFSETOF_MATERIAL_EXTRAS, "cgltf_material.extras moved")
+@assert(offsetof(Material, extensions_count) == OFFSETOF_MATERIAL_EXTENSIONS_COUNT, "cgltf_material.extensions_count moved")
+@assert(offsetof(Material, extensions) == OFFSETOF_MATERIAL_EXTENSIONS, "cgltf_material.extensions moved")
+@assert(sizeof(MaterialMapping) == SIZEOF_MATERIAL_MAPPING, "MaterialMapping must match cgltf_material_mapping")
+@assert(offsetof(MaterialMapping, variant) == OFFSETOF_MATERIAL_MAPPING_VARIANT, "cgltf_material_mapping.variant moved")
+@assert(offsetof(MaterialMapping, material) == OFFSETOF_MATERIAL_MAPPING_MATERIAL, "cgltf_material_mapping.material moved")
+@assert(offsetof(MaterialMapping, extras) == OFFSETOF_MATERIAL_MAPPING_EXTRAS, "cgltf_material_mapping.extras moved")
+@assert(sizeof(MorphTarget) == SIZEOF_MORPH_TARGET, "MorphTarget must match cgltf_morph_target")
+@assert(offsetof(MorphTarget, attributes) == OFFSETOF_MORPH_TARGET_ATTRIBUTES, "cgltf_morph_target.attributes moved")
+@assert(offsetof(MorphTarget, attributes_count) == OFFSETOF_MORPH_TARGET_ATTRIBUTES_COUNT, "cgltf_morph_target.attributes_count moved")
+@assert(sizeof(DracoMeshCompression) == SIZEOF_DRACO_MESH_COMPRESSION, "DracoMeshCompression must match cgltf_draco_mesh_compression")
+@assert(offsetof(DracoMeshCompression, buffer_view) == OFFSETOF_DRACO_MESH_COMPRESSION_BUFFER_VIEW, "cgltf_draco_mesh_compression.buffer_view moved")
+@assert(offsetof(DracoMeshCompression, attributes) == OFFSETOF_DRACO_MESH_COMPRESSION_ATTRIBUTES, "cgltf_draco_mesh_compression.attributes moved")
+@assert(offsetof(DracoMeshCompression, attributes_count) == OFFSETOF_DRACO_MESH_COMPRESSION_ATTRIBUTES_COUNT, "cgltf_draco_mesh_compression.attributes_count moved")
+@assert(sizeof(MeshGpuInstancing) == SIZEOF_MESH_GPU_INSTANCING, "MeshGpuInstancing must match cgltf_mesh_gpu_instancing")
+@assert(offsetof(MeshGpuInstancing, attributes) == OFFSETOF_MESH_GPU_INSTANCING_ATTRIBUTES, "cgltf_mesh_gpu_instancing.attributes moved")
+@assert(offsetof(MeshGpuInstancing, attributes_count) == OFFSETOF_MESH_GPU_INSTANCING_ATTRIBUTES_COUNT, "cgltf_mesh_gpu_instancing.attributes_count moved")
+@assert(sizeof(Primitive) == SIZEOF_PRIMITIVE, "Primitive must match cgltf_primitive")
+@assert(offsetof(Primitive, `type`) == OFFSETOF_PRIMITIVE_TYPE, "cgltf_primitive.type moved")
+@assert(offsetof(Primitive, indices) == OFFSETOF_PRIMITIVE_INDICES, "cgltf_primitive.indices moved")
+@assert(offsetof(Primitive, material) == OFFSETOF_PRIMITIVE_MATERIAL, "cgltf_primitive.material moved")
+@assert(offsetof(Primitive, attributes) == OFFSETOF_PRIMITIVE_ATTRIBUTES, "cgltf_primitive.attributes moved")
+@assert(offsetof(Primitive, attributes_count) == OFFSETOF_PRIMITIVE_ATTRIBUTES_COUNT, "cgltf_primitive.attributes_count moved")
+@assert(offsetof(Primitive, targets) == OFFSETOF_PRIMITIVE_TARGETS, "cgltf_primitive.targets moved")
+@assert(offsetof(Primitive, targets_count) == OFFSETOF_PRIMITIVE_TARGETS_COUNT, "cgltf_primitive.targets_count moved")
+@assert(offsetof(Primitive, extras) == OFFSETOF_PRIMITIVE_EXTRAS, "cgltf_primitive.extras moved")
+@assert(offsetof(Primitive, has_draco_mesh_compression) == OFFSETOF_PRIMITIVE_HAS_DRACO_MESH_COMPRESSION, "cgltf_primitive.has_draco_mesh_compression moved")
+@assert(offsetof(Primitive, draco_mesh_compression) == OFFSETOF_PRIMITIVE_DRACO_MESH_COMPRESSION, "cgltf_primitive.draco_mesh_compression moved")
+@assert(offsetof(Primitive, mappings) == OFFSETOF_PRIMITIVE_MAPPINGS, "cgltf_primitive.mappings moved")
+@assert(offsetof(Primitive, mappings_count) == OFFSETOF_PRIMITIVE_MAPPINGS_COUNT, "cgltf_primitive.mappings_count moved")
+@assert(offsetof(Primitive, extensions_count) == OFFSETOF_PRIMITIVE_EXTENSIONS_COUNT, "cgltf_primitive.extensions_count moved")
+@assert(offsetof(Primitive, extensions) == OFFSETOF_PRIMITIVE_EXTENSIONS, "cgltf_primitive.extensions moved")
+@assert(sizeof(Mesh) == SIZEOF_MESH, "Mesh must match cgltf_mesh")
+@assert(offsetof(Mesh, name) == OFFSETOF_MESH_NAME, "cgltf_mesh.name moved")
+@assert(offsetof(Mesh, primitives) == OFFSETOF_MESH_PRIMITIVES, "cgltf_mesh.primitives moved")
+@assert(offsetof(Mesh, primitives_count) == OFFSETOF_MESH_PRIMITIVES_COUNT, "cgltf_mesh.primitives_count moved")
+@assert(offsetof(Mesh, weights) == OFFSETOF_MESH_WEIGHTS, "cgltf_mesh.weights moved")
+@assert(offsetof(Mesh, weights_count) == OFFSETOF_MESH_WEIGHTS_COUNT, "cgltf_mesh.weights_count moved")
+@assert(offsetof(Mesh, target_names) == OFFSETOF_MESH_TARGET_NAMES, "cgltf_mesh.target_names moved")
+@assert(offsetof(Mesh, target_names_count) == OFFSETOF_MESH_TARGET_NAMES_COUNT, "cgltf_mesh.target_names_count moved")
+@assert(offsetof(Mesh, extras) == OFFSETOF_MESH_EXTRAS, "cgltf_mesh.extras moved")
+@assert(offsetof(Mesh, extensions_count) == OFFSETOF_MESH_EXTENSIONS_COUNT, "cgltf_mesh.extensions_count moved")
+@assert(offsetof(Mesh, extensions) == OFFSETOF_MESH_EXTENSIONS, "cgltf_mesh.extensions moved")
+@assert(sizeof(Node) == SIZEOF_NODE, "Node must match cgltf_node")
+@assert(offsetof(Node, name) == OFFSETOF_NODE_NAME, "cgltf_node.name moved")
+@assert(offsetof(Node, parent) == OFFSETOF_NODE_PARENT, "cgltf_node.parent moved")
+@assert(offsetof(Node, children) == OFFSETOF_NODE_CHILDREN, "cgltf_node.children moved")
+@assert(offsetof(Node, children_count) == OFFSETOF_NODE_CHILDREN_COUNT, "cgltf_node.children_count moved")
+@assert(offsetof(Node, skin) == OFFSETOF_NODE_SKIN, "cgltf_node.skin moved")
+@assert(offsetof(Node, mesh) == OFFSETOF_NODE_MESH, "cgltf_node.mesh moved")
+@assert(offsetof(Node, camera) == OFFSETOF_NODE_CAMERA, "cgltf_node.camera moved")
+@assert(offsetof(Node, light) == OFFSETOF_NODE_LIGHT, "cgltf_node.light moved")
+@assert(offsetof(Node, weights) == OFFSETOF_NODE_WEIGHTS, "cgltf_node.weights moved")
+@assert(offsetof(Node, weights_count) == OFFSETOF_NODE_WEIGHTS_COUNT, "cgltf_node.weights_count moved")
+@assert(offsetof(Node, has_translation) == OFFSETOF_NODE_HAS_TRANSLATION, "cgltf_node.has_translation moved")
+@assert(offsetof(Node, has_rotation) == OFFSETOF_NODE_HAS_ROTATION, "cgltf_node.has_rotation moved")
+@assert(offsetof(Node, has_scale) == OFFSETOF_NODE_HAS_SCALE, "cgltf_node.has_scale moved")
+@assert(offsetof(Node, has_matrix) == OFFSETOF_NODE_HAS_MATRIX, "cgltf_node.has_matrix moved")
+@assert(offsetof(Node, translation) == OFFSETOF_NODE_TRANSLATION, "cgltf_node.translation moved")
+@assert(offsetof(Node, rotation) == OFFSETOF_NODE_ROTATION, "cgltf_node.rotation moved")
+@assert(offsetof(Node, scale) == OFFSETOF_NODE_SCALE, "cgltf_node.scale moved")
+@assert(offsetof(Node, matrix) == OFFSETOF_NODE_MATRIX, "cgltf_node.matrix moved")
+@assert(offsetof(Node, extras) == OFFSETOF_NODE_EXTRAS, "cgltf_node.extras moved")
+@assert(offsetof(Node, has_mesh_gpu_instancing) == OFFSETOF_NODE_HAS_MESH_GPU_INSTANCING, "cgltf_node.has_mesh_gpu_instancing moved")
+@assert(offsetof(Node, mesh_gpu_instancing) == OFFSETOF_NODE_MESH_GPU_INSTANCING, "cgltf_node.mesh_gpu_instancing moved")
+@assert(offsetof(Node, extensions_count) == OFFSETOF_NODE_EXTENSIONS_COUNT, "cgltf_node.extensions_count moved")
+@assert(offsetof(Node, extensions) == OFFSETOF_NODE_EXTENSIONS, "cgltf_node.extensions moved")
+@assert(sizeof(Skin) == SIZEOF_SKIN, "Skin must match cgltf_skin")
+@assert(offsetof(Skin, name) == OFFSETOF_SKIN_NAME, "cgltf_skin.name moved")
+@assert(offsetof(Skin, joints) == OFFSETOF_SKIN_JOINTS, "cgltf_skin.joints moved")
+@assert(offsetof(Skin, joints_count) == OFFSETOF_SKIN_JOINTS_COUNT, "cgltf_skin.joints_count moved")
+@assert(offsetof(Skin, skeleton) == OFFSETOF_SKIN_SKELETON, "cgltf_skin.skeleton moved")
+@assert(offsetof(Skin, inverse_bind_matrices) == OFFSETOF_SKIN_INVERSE_BIND_MATRICES, "cgltf_skin.inverse_bind_matrices moved")
+@assert(offsetof(Skin, extras) == OFFSETOF_SKIN_EXTRAS, "cgltf_skin.extras moved")
+@assert(offsetof(Skin, extensions_count) == OFFSETOF_SKIN_EXTENSIONS_COUNT, "cgltf_skin.extensions_count moved")
+@assert(offsetof(Skin, extensions) == OFFSETOF_SKIN_EXTENSIONS, "cgltf_skin.extensions moved")
+@assert(sizeof(CameraPerspective) == SIZEOF_CAMERA_PERSPECTIVE, "CameraPerspective must match cgltf_camera_perspective")
+@assert(offsetof(CameraPerspective, has_aspect_ratio) == OFFSETOF_CAMERA_PERSPECTIVE_HAS_ASPECT_RATIO, "cgltf_camera_perspective.has_aspect_ratio moved")
+@assert(offsetof(CameraPerspective, aspect_ratio) == OFFSETOF_CAMERA_PERSPECTIVE_ASPECT_RATIO, "cgltf_camera_perspective.aspect_ratio moved")
+@assert(offsetof(CameraPerspective, yfov) == OFFSETOF_CAMERA_PERSPECTIVE_YFOV, "cgltf_camera_perspective.yfov moved")
+@assert(offsetof(CameraPerspective, has_zfar) == OFFSETOF_CAMERA_PERSPECTIVE_HAS_ZFAR, "cgltf_camera_perspective.has_zfar moved")
+@assert(offsetof(CameraPerspective, zfar) == OFFSETOF_CAMERA_PERSPECTIVE_ZFAR, "cgltf_camera_perspective.zfar moved")
+@assert(offsetof(CameraPerspective, znear) == OFFSETOF_CAMERA_PERSPECTIVE_ZNEAR, "cgltf_camera_perspective.znear moved")
+@assert(offsetof(CameraPerspective, extras) == OFFSETOF_CAMERA_PERSPECTIVE_EXTRAS, "cgltf_camera_perspective.extras moved")
+@assert(sizeof(CameraOrthographic) == SIZEOF_CAMERA_ORTHOGRAPHIC, "CameraOrthographic must match cgltf_camera_orthographic")
+@assert(offsetof(CameraOrthographic, xmag) == OFFSETOF_CAMERA_ORTHOGRAPHIC_XMAG, "cgltf_camera_orthographic.xmag moved")
+@assert(offsetof(CameraOrthographic, ymag) == OFFSETOF_CAMERA_ORTHOGRAPHIC_YMAG, "cgltf_camera_orthographic.ymag moved")
+@assert(offsetof(CameraOrthographic, zfar) == OFFSETOF_CAMERA_ORTHOGRAPHIC_ZFAR, "cgltf_camera_orthographic.zfar moved")
+@assert(offsetof(CameraOrthographic, znear) == OFFSETOF_CAMERA_ORTHOGRAPHIC_ZNEAR, "cgltf_camera_orthographic.znear moved")
+@assert(offsetof(CameraOrthographic, extras) == OFFSETOF_CAMERA_ORTHOGRAPHIC_EXTRAS, "cgltf_camera_orthographic.extras moved")
+@assert(sizeof(Camera) == SIZEOF_CAMERA, "Camera must match cgltf_camera")
+@assert(offsetof(Camera, name) == OFFSETOF_CAMERA_NAME, "cgltf_camera.name moved")
+@assert(offsetof(Camera, `type`) == OFFSETOF_CAMERA_TYPE, "cgltf_camera.type moved")
+@assert(offsetof(Camera, data) == OFFSETOF_CAMERA_DATA, "cgltf_camera.data moved")
+@assert(offsetof(Camera, extras) == OFFSETOF_CAMERA_EXTRAS, "cgltf_camera.extras moved")
+@assert(offsetof(Camera, extensions_count) == OFFSETOF_CAMERA_EXTENSIONS_COUNT, "cgltf_camera.extensions_count moved")
+@assert(offsetof(Camera, extensions) == OFFSETOF_CAMERA_EXTENSIONS, "cgltf_camera.extensions moved")
+@assert(sizeof(CameraData) == SIZEOF_CAMERA_DATA, "CameraData must match cgltf_camera.data")
+@assert(alignof(CameraData) == ALIGNOF_CAMERA_DATA, "CameraData must be aligned as cgltf_camera.data is")
+@assert(offsetof(CameraData, perspective) == OFFSETOF_CAMERA_DATA_PERSPECTIVE, "cgltf_camera.data.perspective moved")
+@assert(offsetof(CameraData, orthographic) == OFFSETOF_CAMERA_DATA_ORTHOGRAPHIC, "cgltf_camera.data.orthographic moved")
+@assert(sizeof(Light) == SIZEOF_LIGHT, "Light must match cgltf_light")
+@assert(offsetof(Light, name) == OFFSETOF_LIGHT_NAME, "cgltf_light.name moved")
+@assert(offsetof(Light, color) == OFFSETOF_LIGHT_COLOR, "cgltf_light.color moved")
+@assert(offsetof(Light, intensity) == OFFSETOF_LIGHT_INTENSITY, "cgltf_light.intensity moved")
+@assert(offsetof(Light, `type`) == OFFSETOF_LIGHT_TYPE, "cgltf_light.type moved")
+@assert(offsetof(Light, range) == OFFSETOF_LIGHT_RANGE, "cgltf_light.range moved")
+@assert(offsetof(Light, spot_inner_cone_angle) == OFFSETOF_LIGHT_SPOT_INNER_CONE_ANGLE, "cgltf_light.spot_inner_cone_angle moved")
+@assert(offsetof(Light, spot_outer_cone_angle) == OFFSETOF_LIGHT_SPOT_OUTER_CONE_ANGLE, "cgltf_light.spot_outer_cone_angle moved")
+@assert(offsetof(Light, extras) == OFFSETOF_LIGHT_EXTRAS, "cgltf_light.extras moved")
+@assert(sizeof(Scene) == SIZEOF_SCENE, "Scene must match cgltf_scene")
+@assert(offsetof(Scene, name) == OFFSETOF_SCENE_NAME, "cgltf_scene.name moved")
+@assert(offsetof(Scene, nodes) == OFFSETOF_SCENE_NODES, "cgltf_scene.nodes moved")
+@assert(offsetof(Scene, nodes_count) == OFFSETOF_SCENE_NODES_COUNT, "cgltf_scene.nodes_count moved")
+@assert(offsetof(Scene, extras) == OFFSETOF_SCENE_EXTRAS, "cgltf_scene.extras moved")
+@assert(offsetof(Scene, extensions_count) == OFFSETOF_SCENE_EXTENSIONS_COUNT, "cgltf_scene.extensions_count moved")
+@assert(offsetof(Scene, extensions) == OFFSETOF_SCENE_EXTENSIONS, "cgltf_scene.extensions moved")
+@assert(sizeof(AnimationSampler) == SIZEOF_ANIMATION_SAMPLER, "AnimationSampler must match cgltf_animation_sampler")
+@assert(offsetof(AnimationSampler, input) == OFFSETOF_ANIMATION_SAMPLER_INPUT, "cgltf_animation_sampler.input moved")
+@assert(offsetof(AnimationSampler, output) == OFFSETOF_ANIMATION_SAMPLER_OUTPUT, "cgltf_animation_sampler.output moved")
+@assert(offsetof(AnimationSampler, interpolation) == OFFSETOF_ANIMATION_SAMPLER_INTERPOLATION, "cgltf_animation_sampler.interpolation moved")
+@assert(offsetof(AnimationSampler, extras) == OFFSETOF_ANIMATION_SAMPLER_EXTRAS, "cgltf_animation_sampler.extras moved")
+@assert(offsetof(AnimationSampler, extensions_count) == OFFSETOF_ANIMATION_SAMPLER_EXTENSIONS_COUNT, "cgltf_animation_sampler.extensions_count moved")
+@assert(offsetof(AnimationSampler, extensions) == OFFSETOF_ANIMATION_SAMPLER_EXTENSIONS, "cgltf_animation_sampler.extensions moved")
+@assert(sizeof(AnimationChannel) == SIZEOF_ANIMATION_CHANNEL, "AnimationChannel must match cgltf_animation_channel")
+@assert(offsetof(AnimationChannel, sampler) == OFFSETOF_ANIMATION_CHANNEL_SAMPLER, "cgltf_animation_channel.sampler moved")
+@assert(offsetof(AnimationChannel, target_node) == OFFSETOF_ANIMATION_CHANNEL_TARGET_NODE, "cgltf_animation_channel.target_node moved")
+@assert(offsetof(AnimationChannel, target_path) == OFFSETOF_ANIMATION_CHANNEL_TARGET_PATH, "cgltf_animation_channel.target_path moved")
+@assert(offsetof(AnimationChannel, extras) == OFFSETOF_ANIMATION_CHANNEL_EXTRAS, "cgltf_animation_channel.extras moved")
+@assert(offsetof(AnimationChannel, extensions_count) == OFFSETOF_ANIMATION_CHANNEL_EXTENSIONS_COUNT, "cgltf_animation_channel.extensions_count moved")
+@assert(offsetof(AnimationChannel, extensions) == OFFSETOF_ANIMATION_CHANNEL_EXTENSIONS, "cgltf_animation_channel.extensions moved")
+@assert(sizeof(Animation) == SIZEOF_ANIMATION, "Animation must match cgltf_animation")
+@assert(offsetof(Animation, name) == OFFSETOF_ANIMATION_NAME, "cgltf_animation.name moved")
+@assert(offsetof(Animation, samplers) == OFFSETOF_ANIMATION_SAMPLERS, "cgltf_animation.samplers moved")
+@assert(offsetof(Animation, samplers_count) == OFFSETOF_ANIMATION_SAMPLERS_COUNT, "cgltf_animation.samplers_count moved")
+@assert(offsetof(Animation, channels) == OFFSETOF_ANIMATION_CHANNELS, "cgltf_animation.channels moved")
+@assert(offsetof(Animation, channels_count) == OFFSETOF_ANIMATION_CHANNELS_COUNT, "cgltf_animation.channels_count moved")
+@assert(offsetof(Animation, extras) == OFFSETOF_ANIMATION_EXTRAS, "cgltf_animation.extras moved")
+@assert(offsetof(Animation, extensions_count) == OFFSETOF_ANIMATION_EXTENSIONS_COUNT, "cgltf_animation.extensions_count moved")
+@assert(offsetof(Animation, extensions) == OFFSETOF_ANIMATION_EXTENSIONS, "cgltf_animation.extensions moved")
+@assert(sizeof(MaterialVariant) == SIZEOF_MATERIAL_VARIANT, "MaterialVariant must match cgltf_material_variant")
+@assert(offsetof(MaterialVariant, name) == OFFSETOF_MATERIAL_VARIANT_NAME, "cgltf_material_variant.name moved")
+@assert(offsetof(MaterialVariant, extras) == OFFSETOF_MATERIAL_VARIANT_EXTRAS, "cgltf_material_variant.extras moved")
+@assert(sizeof(Asset) == SIZEOF_ASSET, "Asset must match cgltf_asset")
+@assert(offsetof(Asset, copyright) == OFFSETOF_ASSET_COPYRIGHT, "cgltf_asset.copyright moved")
+@assert(offsetof(Asset, generator) == OFFSETOF_ASSET_GENERATOR, "cgltf_asset.generator moved")
+@assert(offsetof(Asset, version) == OFFSETOF_ASSET_VERSION, "cgltf_asset.version moved")
+@assert(offsetof(Asset, min_version) == OFFSETOF_ASSET_MIN_VERSION, "cgltf_asset.min_version moved")
+@assert(offsetof(Asset, extras) == OFFSETOF_ASSET_EXTRAS, "cgltf_asset.extras moved")
+@assert(offsetof(Asset, extensions_count) == OFFSETOF_ASSET_EXTENSIONS_COUNT, "cgltf_asset.extensions_count moved")
+@assert(offsetof(Asset, extensions) == OFFSETOF_ASSET_EXTENSIONS, "cgltf_asset.extensions moved")
+@assert(sizeof(Data) == SIZEOF_DATA, "Data must match cgltf_data")
+@assert(offsetof(Data, file_type) == OFFSETOF_DATA_FILE_TYPE, "cgltf_data.file_type moved")
+@assert(offsetof(Data, file_data) == OFFSETOF_DATA_FILE_DATA, "cgltf_data.file_data moved")
+@assert(offsetof(Data, asset) == OFFSETOF_DATA_ASSET, "cgltf_data.asset moved")
+@assert(offsetof(Data, meshes) == OFFSETOF_DATA_MESHES, "cgltf_data.meshes moved")
+@assert(offsetof(Data, meshes_count) == OFFSETOF_DATA_MESHES_COUNT, "cgltf_data.meshes_count moved")
+@assert(offsetof(Data, materials) == OFFSETOF_DATA_MATERIALS, "cgltf_data.materials moved")
+@assert(offsetof(Data, materials_count) == OFFSETOF_DATA_MATERIALS_COUNT, "cgltf_data.materials_count moved")
+@assert(offsetof(Data, accessors) == OFFSETOF_DATA_ACCESSORS, "cgltf_data.accessors moved")
+@assert(offsetof(Data, accessors_count) == OFFSETOF_DATA_ACCESSORS_COUNT, "cgltf_data.accessors_count moved")
+@assert(offsetof(Data, buffer_views) == OFFSETOF_DATA_BUFFER_VIEWS, "cgltf_data.buffer_views moved")
+@assert(offsetof(Data, buffer_views_count) == OFFSETOF_DATA_BUFFER_VIEWS_COUNT, "cgltf_data.buffer_views_count moved")
+@assert(offsetof(Data, buffers) == OFFSETOF_DATA_BUFFERS, "cgltf_data.buffers moved")
+@assert(offsetof(Data, buffers_count) == OFFSETOF_DATA_BUFFERS_COUNT, "cgltf_data.buffers_count moved")
+@assert(offsetof(Data, images) == OFFSETOF_DATA_IMAGES, "cgltf_data.images moved")
+@assert(offsetof(Data, images_count) == OFFSETOF_DATA_IMAGES_COUNT, "cgltf_data.images_count moved")
+@assert(offsetof(Data, textures) == OFFSETOF_DATA_TEXTURES, "cgltf_data.textures moved")
+@assert(offsetof(Data, textures_count) == OFFSETOF_DATA_TEXTURES_COUNT, "cgltf_data.textures_count moved")
+@assert(offsetof(Data, samplers) == OFFSETOF_DATA_SAMPLERS, "cgltf_data.samplers moved")
+@assert(offsetof(Data, samplers_count) == OFFSETOF_DATA_SAMPLERS_COUNT, "cgltf_data.samplers_count moved")
+@assert(offsetof(Data, skins) == OFFSETOF_DATA_SKINS, "cgltf_data.skins moved")
+@assert(offsetof(Data, skins_count) == OFFSETOF_DATA_SKINS_COUNT, "cgltf_data.skins_count moved")
+@assert(offsetof(Data, cameras) == OFFSETOF_DATA_CAMERAS, "cgltf_data.cameras moved")
+@assert(offsetof(Data, cameras_count) == OFFSETOF_DATA_CAMERAS_COUNT, "cgltf_data.cameras_count moved")
+@assert(offsetof(Data, lights) == OFFSETOF_DATA_LIGHTS, "cgltf_data.lights moved")
+@assert(offsetof(Data, lights_count) == OFFSETOF_DATA_LIGHTS_COUNT, "cgltf_data.lights_count moved")
+@assert(offsetof(Data, nodes) == OFFSETOF_DATA_NODES, "cgltf_data.nodes moved")
+@assert(offsetof(Data, nodes_count) == OFFSETOF_DATA_NODES_COUNT, "cgltf_data.nodes_count moved")
+@assert(offsetof(Data, scenes) == OFFSETOF_DATA_SCENES, "cgltf_data.scenes moved")
+@assert(offsetof(Data, scenes_count) == OFFSETOF_DATA_SCENES_COUNT, "cgltf_data.scenes_count moved")
+@assert(offsetof(Data, scene) == OFFSETOF_DATA_SCENE, "cgltf_data.scene moved")
+@assert(offsetof(Data, animations) == OFFSETOF_DATA_ANIMATIONS, "cgltf_data.animations moved")
+@assert(offsetof(Data, animations_count) == OFFSETOF_DATA_ANIMATIONS_COUNT, "cgltf_data.animations_count moved")
+@assert(offsetof(Data, variants) == OFFSETOF_DATA_VARIANTS, "cgltf_data.variants moved")
+@assert(offsetof(Data, variants_count) == OFFSETOF_DATA_VARIANTS_COUNT, "cgltf_data.variants_count moved")
+@assert(offsetof(Data, extras) == OFFSETOF_DATA_EXTRAS, "cgltf_data.extras moved")
+@assert(offsetof(Data, data_extensions_count) == OFFSETOF_DATA_DATA_EXTENSIONS_COUNT, "cgltf_data.data_extensions_count moved")
+@assert(offsetof(Data, data_extensions) == OFFSETOF_DATA_DATA_EXTENSIONS, "cgltf_data.data_extensions moved")
+@assert(offsetof(Data, extensions_used) == OFFSETOF_DATA_EXTENSIONS_USED, "cgltf_data.extensions_used moved")
+@assert(offsetof(Data, extensions_used_count) == OFFSETOF_DATA_EXTENSIONS_USED_COUNT, "cgltf_data.extensions_used_count moved")
+@assert(offsetof(Data, extensions_required) == OFFSETOF_DATA_EXTENSIONS_REQUIRED, "cgltf_data.extensions_required moved")
+@assert(offsetof(Data, extensions_required_count) == OFFSETOF_DATA_EXTENSIONS_REQUIRED_COUNT, "cgltf_data.extensions_required_count moved")
+@assert(offsetof(Data, json) == OFFSETOF_DATA_JSON, "cgltf_data.json moved")
+@assert(offsetof(Data, json_size) == OFFSETOF_DATA_JSON_SIZE, "cgltf_data.json_size moved")
+@assert(offsetof(Data, bin) == OFFSETOF_DATA_BIN, "cgltf_data.bin moved")
+@assert(offsetof(Data, bin_size) == OFFSETOF_DATA_BIN_SIZE, "cgltf_data.bin_size moved")
+@assert(offsetof(Data, memory) == OFFSETOF_DATA_MEMORY, "cgltf_data.memory moved")
+@assert(offsetof(Data, file) == OFFSETOF_DATA_FILE, "cgltf_data.file moved")
+
+extern "cgltf_parse" parse(options: *Options, data: *u8, size: Size, out_data: **Data) -> Result
+extern "cgltf_parse_file" parse_file(options: *Options, path: *u8, out_data: **Data) -> Result
+extern "cgltf_load_buffers" load_buffers(options: *Options, data: *Data, gltf_path: *u8) -> Result
+extern "cgltf_load_buffer_base64" load_buffer_base64(options: *Options, size: Size, base64: *u8, out_data: **u8) -> Result
+extern "cgltf_decode_string" decode_string(string: *u8) -> Size
+extern "cgltf_decode_uri" decode_uri(uri: *u8) -> Size
+extern "cgltf_validate" validate(data: *Data) -> Result
+extern "cgltf_free" free(data: *Data)
+extern "cgltf_node_transform_local" node_transform_local(node: *Node, out_matrix: *Float)
+extern "cgltf_node_transform_world" node_transform_world(node: *Node, out_matrix: *Float)
+extern "cgltf_buffer_view_data" buffer_view_data(view: *BufferView) -> *u8
+extern "cgltf_find_accessor" find_accessor(prim: *Primitive, `type`: AttributeType, index: Int) -> *Accessor
+extern "cgltf_accessor_read_float" accessor_read_float(accessor: *Accessor, index: Size, out: *Float, element_size: Size) -> Bool
+extern "cgltf_accessor_read_uint" accessor_read_uint(accessor: *Accessor, index: Size, out: *Uint, element_size: Size) -> Bool
+extern "cgltf_accessor_read_index" accessor_read_index(accessor: *Accessor, index: Size) -> Size
+extern "cgltf_num_components" num_components(`type`: Type) -> Size
+extern "cgltf_component_size" component_size(component_type: ComponentType) -> Size
+extern "cgltf_calc_size" calc_size(`type`: Type, component_type: ComponentType) -> Size
+extern "cgltf_accessor_unpack_floats" accessor_unpack_floats(accessor: *Accessor, out: *Float, float_count: Size) -> Size
+extern "cgltf_accessor_unpack_indices" accessor_unpack_indices(accessor: *Accessor, out: *u8, out_component_size: Size, index_count: Size) -> Size
+extern "cgltf_copy_extras_json" copy_extras_json(data: *Data, extras: *Extras, dest: *u8, dest_size: *Size) -> Result
+extern "cgltf_mesh_index" mesh_index(data: *Data, object: *Mesh) -> Size
+extern "cgltf_material_index" material_index(data: *Data, object: *Material) -> Size
+extern "cgltf_accessor_index" accessor_index(data: *Data, object: *Accessor) -> Size
+extern "cgltf_buffer_view_index" buffer_view_index(data: *Data, object: *BufferView) -> Size
+extern "cgltf_buffer_index" buffer_index(data: *Data, object: *Buffer) -> Size
+extern "cgltf_image_index" image_index(data: *Data, object: *Image) -> Size
+extern "cgltf_texture_index" texture_index(data: *Data, object: *Texture) -> Size
+extern "cgltf_sampler_index" sampler_index(data: *Data, object: *Sampler) -> Size
+extern "cgltf_skin_index" skin_index(data: *Data, object: *Skin) -> Size
+extern "cgltf_camera_index" camera_index(data: *Data, object: *Camera) -> Size
+extern "cgltf_light_index" light_index(data: *Data, object: *Light) -> Size
+extern "cgltf_node_index" node_index(data: *Data, object: *Node) -> Size
+extern "cgltf_scene_index" scene_index(data: *Data, object: *Scene) -> Size
+extern "cgltf_animation_index" animation_index(data: *Data, object: *Animation) -> Size
+extern "cgltf_animation_sampler_index" animation_sampler_index(animation: *Animation, object: *AnimationSampler) -> Size
+extern "cgltf_animation_channel_index" animation_channel_index(animation: *Animation, object: *AnimationChannel) -> Size
+
+// `cgltf_write.h`: the writer. `write` fills `buffer` with the JSON and answers the byte count
+// including the NUL; a null buffer asks only for the count. `write_file` writes a `.gltf`, or a
+// `.glb` when `options.type` is `FILE_TYPE_GLB`.
+extern "cgltf_write" write(options: *Options, buffer: *u8, size: Size, data: *Data) -> Size
+extern "cgltf_write_file" write_file(options: *Options, path: *u8, data: *Data) -> Result
+
+// libc `free`, for the one buffer a `load_buffer_base64` call hands back that nothing else owns.
+extern "free" release(p: *u8)

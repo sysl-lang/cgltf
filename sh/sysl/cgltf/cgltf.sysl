@@ -1,0 +1,1228 @@
+module sh.sysl.cgltf
+
+import sh.sysl.cgltf.c
+import sysl.slices.{as_ptr, as_mut_ptr}
+import sysl.text.{cstring, from_utf8_lossy}
+import sysl.buf.{Buf, buf}
+import sysl.raw.ptr_cast
+
+// glTF 2.0 scenes: parsing, reading and writing, bound to cgltf 1.15.
+//
+// glTF is the JPEG of 3D: a JSON document naming scenes, nodes, meshes, materials, textures,
+// skins and animations, whose numbers live in binary buffers beside it or inside a `.glb`
+// container. cgltf parses the JSON into a tree of C structs and leaves the buffers to be loaded,
+// and this module puts a view over each of those structs.
+//
+// ==Reading one==
+//
+//     val g = load("models/Box/glTF/Box.gltf").unwrap()
+//
+//     for m in g.meshes() do
+//         for p in m.primitives() do
+//             val positions = p.attribute(Position).unwrap().floats()
+//
+// `load` reads the file and its external buffers. `parse` takes bytes already in memory and
+// answers a document whose buffers are loaded only where they are inside it (a `.glb` chunk, a
+// `data:` URI is NOT decoded until `load_buffers` runs).
+//
+// ==Ownership==
+//
+// A `Gltf` is a reference type with a destructor that calls `cgltf_free`, so it is held as `&Gltf`.
+// **Every view — `Mesh`, `Node`, `Accessor` and the rest — holds the `&Gltf` it came from**, so a
+// view cannot outlive the document and the order cgltf requires cannot be written wrongly. Strings
+// are copied out and owe nothing to it. Arrays come back as `[]f32` and `[]u32`, owned copies, or as
+// `[]const u8` where the bytes are the document's own (`BufferView.bytes`), which live as long as the
+// `Gltf` does.
+//
+// ==What is reached through `raw`==
+//
+// Every view has a `raw` field: the `*c.X` the view is over. The views name what an application
+// reads in the core specification and in `KHR_materials_*`'s PBR-metallic-roughness, `KHR_lights`,
+// `KHR_texture_transform` and `KHR_mesh_quantization`-style data; the other material extensions
+// (clearcoat, sheen, volume, iridescence...) are plain structs on `c.Material`, read as
+// `m.raw.sheen` and so on, exactly as cgltf spells them.
+
+// ## Errors
+
+// What cgltf answered when it did not succeed. `legacy_gltf` is a glTF 1.0 file.
+enum Error
+    DataTooShort
+    UnknownFormat
+    InvalidJson
+    InvalidGltf
+    InvalidOptions
+    FileNotFound
+    IoError
+    OutOfMemory
+    LegacyGltf
+
+    // `cgltf_result` as an `Error`, or `None` for success.
+    of(r: c.Result) -> Option[Error] = r match
+        c.RESULT_SUCCESS          -> None
+        c.RESULT_DATA_TOO_SHORT   -> Some(DataTooShort)
+        c.RESULT_UNKNOWN_FORMAT   -> Some(UnknownFormat)
+        c.RESULT_INVALID_JSON     -> Some(InvalidJson)
+        c.RESULT_INVALID_GLTF     -> Some(InvalidGltf)
+        c.RESULT_INVALID_OPTIONS  -> Some(InvalidOptions)
+        c.RESULT_FILE_NOT_FOUND   -> Some(FileNotFound)
+        c.RESULT_IO_ERROR         -> Some(IoError)
+        c.RESULT_OUT_OF_MEMORY    -> Some(OutOfMemory)
+        _                         -> Some(LegacyGltf)
+
+private checked(r: c.Result) -> Result[unit, Error] = Error.of(r) match
+    None    -> Ok(())
+    Some(e) -> Err(e)
+
+// ## Enumerations
+//
+// Each is cgltf's own enumeration with the `invalid` member kept where cgltf has one: a document
+// that names something the specification does not defines yields `Invalid` rather than a trap.
+
+enum ComponentType
+    Invalid
+    I8
+    U8
+    I16
+    U16
+    U32
+    F32
+
+    of(t: c.ComponentType) -> ComponentType = t match
+        c.COMPONENT_TYPE_R_8   -> I8
+        c.COMPONENT_TYPE_R_8U  -> U8
+        c.COMPONENT_TYPE_R_16  -> I16
+        c.COMPONENT_TYPE_R_16U -> U16
+        c.COMPONENT_TYPE_R_32U -> U32
+        c.COMPONENT_TYPE_R_32F -> F32
+        _                      -> Invalid
+
+    code(self) -> c.ComponentType = self match
+        Invalid -> c.COMPONENT_TYPE_INVALID
+        I8      -> c.COMPONENT_TYPE_R_8
+        U8      -> c.COMPONENT_TYPE_R_8U
+        I16     -> c.COMPONENT_TYPE_R_16
+        U16     -> c.COMPONENT_TYPE_R_16U
+        U32     -> c.COMPONENT_TYPE_R_32U
+        F32     -> c.COMPONENT_TYPE_R_32F
+
+    // Bytes in one component. 0 for `Invalid`.
+    size(self) -> usize = c.component_size(self.code())
+
+// The shape of one accessor element.
+enum ElementType
+    Invalid
+    Scalar
+    Vec2
+    Vec3
+    Vec4
+    Mat2
+    Mat3
+    Mat4
+
+    of(t: c.Type) -> ElementType = t match
+        c.TYPE_SCALAR -> Scalar
+        c.TYPE_VEC2   -> Vec2
+        c.TYPE_VEC3   -> Vec3
+        c.TYPE_VEC4   -> Vec4
+        c.TYPE_MAT2   -> Mat2
+        c.TYPE_MAT3   -> Mat3
+        c.TYPE_MAT4   -> Mat4
+        _             -> Invalid
+
+    code(self) -> c.Type = self match
+        Invalid -> c.TYPE_INVALID
+        Scalar  -> c.TYPE_SCALAR
+        Vec2    -> c.TYPE_VEC2
+        Vec3    -> c.TYPE_VEC3
+        Vec4    -> c.TYPE_VEC4
+        Mat2    -> c.TYPE_MAT2
+        Mat3    -> c.TYPE_MAT3
+        Mat4    -> c.TYPE_MAT4
+
+    // Components per element: 1 for a scalar, 3 for a `Vec3`, 16 for a `Mat4`.
+    components(self) -> usize = c.num_components(self.code())
+
+    // Bytes in one element of this shape with these components, padding included.
+    byte_size(self, component: ComponentType) -> usize = c.calc_size(self.code(), component.code())
+
+enum AttributeType
+    Invalid
+    Position
+    Normal
+    Tangent
+    TexCoord
+    Color
+    Joints
+    Weights
+    Custom
+
+    of(t: c.AttributeType) -> AttributeType = t match
+        c.ATTRIBUTE_TYPE_POSITION -> Position
+        c.ATTRIBUTE_TYPE_NORMAL   -> Normal
+        c.ATTRIBUTE_TYPE_TANGENT  -> Tangent
+        c.ATTRIBUTE_TYPE_TEXCOORD -> TexCoord
+        c.ATTRIBUTE_TYPE_COLOR    -> Color
+        c.ATTRIBUTE_TYPE_JOINTS   -> Joints
+        c.ATTRIBUTE_TYPE_WEIGHTS  -> Weights
+        c.ATTRIBUTE_TYPE_CUSTOM   -> Custom
+        _                         -> Invalid
+
+    code(self) -> c.AttributeType = self match
+        Invalid  -> c.ATTRIBUTE_TYPE_INVALID
+        Position -> c.ATTRIBUTE_TYPE_POSITION
+        Normal   -> c.ATTRIBUTE_TYPE_NORMAL
+        Tangent  -> c.ATTRIBUTE_TYPE_TANGENT
+        TexCoord -> c.ATTRIBUTE_TYPE_TEXCOORD
+        Color    -> c.ATTRIBUTE_TYPE_COLOR
+        Joints   -> c.ATTRIBUTE_TYPE_JOINTS
+        Weights  -> c.ATTRIBUTE_TYPE_WEIGHTS
+        Custom   -> c.ATTRIBUTE_TYPE_CUSTOM
+
+enum PrimitiveMode
+    Invalid
+    Points
+    Lines
+    LineLoop
+    LineStrip
+    Triangles
+    TriangleStrip
+    TriangleFan
+
+    of(t: c.PrimitiveType) -> PrimitiveMode = t match
+        c.PRIMITIVE_TYPE_POINTS         -> Points
+        c.PRIMITIVE_TYPE_LINES          -> Lines
+        c.PRIMITIVE_TYPE_LINE_LOOP      -> LineLoop
+        c.PRIMITIVE_TYPE_LINE_STRIP     -> LineStrip
+        c.PRIMITIVE_TYPE_TRIANGLES      -> Triangles
+        c.PRIMITIVE_TYPE_TRIANGLE_STRIP -> TriangleStrip
+        c.PRIMITIVE_TYPE_TRIANGLE_FAN   -> TriangleFan
+        _                               -> Invalid
+
+enum AlphaMode
+    Opaque
+    Mask
+    Blend
+
+    of(t: c.AlphaMode) -> AlphaMode = t match
+        c.ALPHA_MODE_MASK  -> Mask
+        c.ALPHA_MODE_BLEND -> Blend
+        _                  -> Opaque
+
+enum AnimationPath
+    Invalid
+    Translation
+    Rotation
+    Scale
+    Weights
+
+    of(t: c.AnimationPathType) -> AnimationPath = t match
+        c.ANIMATION_PATH_TYPE_TRANSLATION -> Translation
+        c.ANIMATION_PATH_TYPE_ROTATION    -> Rotation
+        c.ANIMATION_PATH_TYPE_SCALE       -> Scale
+        c.ANIMATION_PATH_TYPE_WEIGHTS     -> Weights
+        _                                 -> Invalid
+
+enum Interpolation
+    Linear
+    Step
+    CubicSpline
+
+    of(t: c.InterpolationType) -> Interpolation = t match
+        c.INTERPOLATION_TYPE_STEP         -> Step
+        c.INTERPOLATION_TYPE_CUBIC_SPLINE -> CubicSpline
+        _                                 -> Linear
+
+enum CameraKind
+    Invalid
+    Perspective
+    Orthographic
+
+    of(t: c.CameraType) -> CameraKind = t match
+        c.CAMERA_TYPE_PERSPECTIVE  -> Perspective
+        c.CAMERA_TYPE_ORTHOGRAPHIC -> Orthographic
+        _                          -> Invalid
+
+enum LightKind
+    Invalid
+    Directional
+    Point
+    Spot
+
+    of(t: c.LightType) -> LightKind = t match
+        c.LIGHT_TYPE_DIRECTIONAL -> Directional
+        c.LIGHT_TYPE_POINT       -> Point
+        c.LIGHT_TYPE_SPOT        -> Spot
+        _                        -> Invalid
+
+// How a sampler filters a texture. The numbers are OpenGL's, and `Undefined` means the document
+// said nothing.
+enum Filter
+    Undefined
+    Nearest
+    Linear
+    NearestMipmapNearest
+    LinearMipmapNearest
+    NearestMipmapLinear
+    LinearMipmapLinear
+
+    of(t: c.FilterType) -> Filter = t match
+        c.FILTER_TYPE_NEAREST                -> Nearest
+        c.FILTER_TYPE_LINEAR                 -> Linear
+        c.FILTER_TYPE_NEAREST_MIPMAP_NEAREST -> NearestMipmapNearest
+        c.FILTER_TYPE_LINEAR_MIPMAP_NEAREST  -> LinearMipmapNearest
+        c.FILTER_TYPE_NEAREST_MIPMAP_LINEAR  -> NearestMipmapLinear
+        c.FILTER_TYPE_LINEAR_MIPMAP_LINEAR   -> LinearMipmapLinear
+        _                                    -> Undefined
+
+enum Wrap
+    ClampToEdge
+    MirroredRepeat
+    Repeat
+
+    of(t: c.WrapMode) -> Wrap = t match
+        c.WRAP_MODE_CLAMP_TO_EDGE   -> ClampToEdge
+        c.WRAP_MODE_MIRRORED_REPEAT -> MirroredRepeat
+        _                           -> Repeat
+
+// Which container the document came from.
+enum FileKind
+    Invalid
+    Gltf
+    Glb
+
+    of(t: c.FileType) -> FileKind = t match
+        c.FILE_TYPE_GLTF -> Gltf
+        c.FILE_TYPE_GLB  -> Glb
+        _                -> Invalid
+
+// ## Helpers
+
+// A `string` copied out of a NUL-terminated `char *`, or `""` for a null one. cgltf leaves an absent
+// name null, so a caller sees the empty string rather than a trap. Bytes that are not UTF-8 become
+// U+FFFD.
+private text(p: *u8) -> string
+    if p == null then return ""
+
+    var n: usize = 0
+
+    while p[n] != 0
+        n += 1
+
+    from_utf8_lossy(p[0..<n])
+end text
+
+// The JSON text of an `extras` value, or `""` when there is none. cgltf fills `extras.data` for most
+// objects and leaves it null for a mesh's, so a null `data` falls back to the byte range the parser
+// recorded, which every object has and which cgltf's own `copy_extras_json` reads out of the JSON.
+private extras_text(d: *c.Data, e: *c.Extras) -> string
+    if e.data != null then return text(e.data)
+    if e.end_offset <= e.start_offset then return ""
+
+    var size: usize = 0
+
+    c.copy_extras_json(d, e, null, &size)
+
+    var out: []u8 = [0; size]
+
+    c.copy_extras_json(d, e, as_mut_ptr(out), &size)
+
+    from_utf8_lossy(out[0..<size - 1])
+end extras_text
+
+// `cgltf_options` with every field at its default: the container is detected, the token count is
+// chosen by cgltf, and cgltf's own `malloc`, `free` and file reader are used.
+private options(kind: c.FileType = c.FILE_TYPE_INVALID) -> c.Options =
+    c.Options(kind, 0, c.MemoryOptions(null, null, null), c.FileOptions(null, null, null))
+
+// ## The document
+
+// A parsed glTF document. Everything else in this module is a view over one.
+struct Gltf
+    // The `cgltf_data` this document owns; freed when the last `&Gltf` goes.
+    raw: *c.Data
+
+    // The bytes a `parse` was handed. A `.glb` leaves its binary chunk pointing into them, so the
+    // document keeps its own copy and the caller's slice may go.
+    source: []u8
+
+    // ### The asset block
+
+    // `asset.version`, which is `"2.0"` for every document cgltf accepts.
+    version(&self) -> string = text(self.raw.asset.version)
+
+    // `asset.minVersion`, `""` when absent.
+    min_version(&self) -> string = text(self.raw.asset.min_version)
+
+    // The tool that wrote the file, `""` when it does not say.
+    generator(&self) -> string = text(self.raw.asset.generator)
+
+    copyright(&self) -> string = text(self.raw.asset.copyright)
+
+    // Whether the document was a `.gltf` or a `.glb`.
+    kind(&self) -> FileKind = FileKind.of(self.raw.file_type)
+
+    // The JSON text of the document's top-level `extras`, `""` when it has none.
+    extras(&self) -> string = extras_text(self.raw, &self.raw.extras)
+
+    // ### Extensions
+
+    // `extensionsUsed`.
+    extensions_used(&self) -> Buf[string]
+        var out: Buf[string] = buf()
+
+        for i in 0..<self.raw.extensions_used_count do out.push(text(self.raw.extensions_used[i]))
+
+        out
+    end extensions_used
+
+    // `extensionsRequired`.
+    extensions_required(&self) -> Buf[string]
+        var out: Buf[string] = buf()
+
+        for i in 0..<self.raw.extensions_required_count do out.push(text(self.raw.extensions_required[i]))
+
+        out
+    end extensions_required
+
+    // ### The collections
+    //
+    // Each answers every element, in the document's order, so `meshes()[i]` is `"meshes"[i]` in the JSON.
+
+    scenes(&self) -> Buf[Scene]
+        var out: Buf[Scene] = buf()
+
+        for i in 0..<self.raw.scenes_count do out.push(Scene(self, &self.raw.scenes[i]))
+
+        out
+    end scenes
+
+    nodes(&self) -> Buf[Node]
+        var out: Buf[Node] = buf()
+
+        for i in 0..<self.raw.nodes_count do out.push(Node(self, &self.raw.nodes[i]))
+
+        out
+    end nodes
+
+    meshes(&self) -> Buf[Mesh]
+        var out: Buf[Mesh] = buf()
+
+        for i in 0..<self.raw.meshes_count do out.push(Mesh(self, &self.raw.meshes[i]))
+
+        out
+    end meshes
+
+    materials(&self) -> Buf[Material]
+        var out: Buf[Material] = buf()
+
+        for i in 0..<self.raw.materials_count do out.push(Material(self, &self.raw.materials[i]))
+
+        out
+    end materials
+
+    accessors(&self) -> Buf[Accessor]
+        var out: Buf[Accessor] = buf()
+
+        for i in 0..<self.raw.accessors_count do out.push(Accessor(self, &self.raw.accessors[i]))
+
+        out
+    end accessors
+
+    buffer_views(&self) -> Buf[BufferView]
+        var out: Buf[BufferView] = buf()
+
+        for i in 0..<self.raw.buffer_views_count do out.push(BufferView(self, &self.raw.buffer_views[i]))
+
+        out
+    end buffer_views
+
+    buffers(&self) -> Buf[Buffer]
+        var out: Buf[Buffer] = buf()
+
+        for i in 0..<self.raw.buffers_count do out.push(Buffer(self, &self.raw.buffers[i]))
+
+        out
+    end buffers
+
+    images(&self) -> Buf[Image]
+        var out: Buf[Image] = buf()
+
+        for i in 0..<self.raw.images_count do out.push(Image(self, &self.raw.images[i]))
+
+        out
+    end images
+
+    textures(&self) -> Buf[Texture]
+        var out: Buf[Texture] = buf()
+
+        for i in 0..<self.raw.textures_count do out.push(Texture(self, &self.raw.textures[i]))
+
+        out
+    end textures
+
+    samplers(&self) -> Buf[Sampler]
+        var out: Buf[Sampler] = buf()
+
+        for i in 0..<self.raw.samplers_count do out.push(Sampler(self, &self.raw.samplers[i]))
+
+        out
+    end samplers
+
+    skins(&self) -> Buf[Skin]
+        var out: Buf[Skin] = buf()
+
+        for i in 0..<self.raw.skins_count do out.push(Skin(self, &self.raw.skins[i]))
+
+        out
+    end skins
+
+    cameras(&self) -> Buf[Camera]
+        var out: Buf[Camera] = buf()
+
+        for i in 0..<self.raw.cameras_count do out.push(Camera(self, &self.raw.cameras[i]))
+
+        out
+    end cameras
+
+    // `KHR_lights_punctual`.
+    lights(&self) -> Buf[Light]
+        var out: Buf[Light] = buf()
+
+        for i in 0..<self.raw.lights_count do out.push(Light(self, &self.raw.lights[i]))
+
+        out
+    end lights
+
+    animations(&self) -> Buf[Animation]
+        var out: Buf[Animation] = buf()
+
+        for i in 0..<self.raw.animations_count do out.push(Animation(self, &self.raw.animations[i]))
+
+        out
+    end animations
+
+    // The names of the `KHR_materials_variants`.
+    variants(&self) -> Buf[string]
+        var out: Buf[string] = buf()
+
+        for i in 0..<self.raw.variants_count do out.push(text(self.raw.variants[i].name))
+
+        out
+    end variants
+
+    // The scene `"scene"` names, if the document names one.
+    scene(&self) -> Option[Scene] =
+        if self.raw.scene == null then None else Some(Scene(self, self.raw.scene))
+
+    // ### Buffers
+
+    // The `.glb`'s binary chunk, empty for a `.gltf`.
+    bin(&self) -> []const u8 = if self.raw.bin_size == 0 then [] else ptr_cast[*u8](self.raw.bin)[0..<self.raw.bin_size]
+
+    // The JSON text of the document, as it was written.
+    json(&self) -> string = from_utf8_lossy(ptr_cast[*u8](self.raw.json)[0..<self.raw.json_size])
+
+    // Read every buffer the document names: a `uri` is opened relative to `base_path` (the path
+    // of the `.gltf`, whose directory is used), a `data:` URI is decoded, and a `.glb`'s own chunk
+    // is attached to the buffer with no `uri`. `load` calls this.
+    load_buffers(&self, base_path: string) -> Result[unit, Error]
+        var o = options()
+        val p = cstring(base_path)
+
+        checked(c.load_buffers(&o, self.raw, p.ptr))
+    end load_buffers
+
+    // Check the document's references, ranges and strides. `parse` checks only the JSON; this
+    // checks what it means. Accessors reaching past their buffer view are the usual find.
+    validate(&self) -> Result[unit, Error] = checked(c.validate(self.raw))
+
+    // ### Writing
+
+    // The document as JSON text. Buffers and images are named by `uri` and are not included.
+    write(&self) -> string
+        var o = options()
+        val n = c.write(&o, null, 0, self.raw)
+        var out: []u8 = [0; n]
+
+        val m = c.write(&o, as_mut_ptr(out), n, self.raw)
+
+        // The count includes the NUL terminator, which is not part of the text.
+        from_utf8_lossy(out[0..<(if m > 0 then m - 1 else 0)])
+    end write
+
+    // Write the document to a file, as a `.glb` (JSON and the first buffer in one container) when
+    // `glb` is true and as JSON alone otherwise.
+    write_file(&self, path: string, glb: bool = false) -> Result[unit, Error]
+        var o = options(if glb then c.FILE_TYPE_GLB else c.FILE_TYPE_GLTF)
+        val p = cstring(path)
+
+        checked(c.write_file(&o, p.ptr, self.raw))
+    end write_file
+end Gltf
+
+impl Drop for Gltf
+    drop(self) = c.free(self.raw)
+
+// Parse a glTF document, or a `.glb`, from memory. `bytes` is copied; nothing here refers to it
+// after the call. Buffers inside the document are not loaded: call `load_buffers` for the ones a
+// `uri` names.
+parse(bytes: []const u8) -> Result[&Gltf, Error]
+    var copy: []u8 = [0; bytes.len]
+
+    for i in 0..<bytes.len do copy[i] = bytes[i]
+
+    var o = options()
+    var data: *c.Data = null
+
+    checked(c.parse(&o, as_ptr(copy), copy.len, &data)) match
+        Err(e) -> Err(e)
+        Ok(_)  -> Ok(Gltf(data, copy))
+end parse
+
+// Parse the file at `path`, load its buffers and validate it: the usual way to open a model. A
+// `.gltf`'s `uri`s are resolved relative to the file.
+//
+// **`load` validates, and `parse` does not, because the reads depend on it.** cgltf's accessor
+// readers trust the document: an accessor whose range runs past its buffer view reads past it. A
+// document that passed `validate` has every range inside its buffer, so a caller handling files it
+// does not control calls `validate` after `parse` and `load_buffers`, as `load` does.
+load(path: string) -> Result[&Gltf, Error]
+    var o = options()
+    val p = cstring(path)
+    var data: *c.Data = null
+
+    checked(c.parse_file(&o, p.ptr, &data)) match
+        Err(e) -> return Err(e)
+        Ok(_)  -> ()
+
+    val g = Gltf(data, [])
+
+    g.load_buffers(path) match
+        Err(e) -> return Err(e)
+        Ok(_)  -> ()
+
+    g.validate() match
+        Err(e) -> Err(e)
+        Ok(_)  -> Ok(g)
+end load
+
+// ## Views
+
+// A scene: the root nodes to draw together.
+struct Scene
+    gltf: &Gltf
+    raw: *c.Scene
+
+    name(self) -> string = text(self.raw.name)
+
+    // The JSON text of the scene's `extras`, `""` when it has none.
+    extras(self) -> string = extras_text(self.gltf.raw, &self.raw.extras)
+
+    position(self) -> usize = c.scene_index(self.gltf.raw, self.raw)
+
+    nodes(self) -> Buf[Node]
+        var out: Buf[Node] = buf()
+
+        for i in 0..<self.raw.nodes_count do out.push(Node(self.gltf, self.raw.nodes[i]))
+
+        out
+    end nodes
+end Scene
+
+// A node in the scene tree: a transform, and optionally a mesh, a skin, a camera or a light.
+struct Node
+    gltf: &Gltf
+    raw: *c.Node
+
+    name(self) -> string = text(self.raw.name)
+
+    // The JSON text of the node's `extras`, `""` when it has none.
+    extras(self) -> string = extras_text(self.gltf.raw, &self.raw.extras)
+
+    parent(self) -> Option[Node] =
+        if self.raw.parent == null then None else Some(Node(self.gltf, self.raw.parent))
+
+    children(self) -> Buf[Node]
+        var out: Buf[Node] = buf()
+
+        for i in 0..<self.raw.children_count do out.push(Node(self.gltf, self.raw.children[i]))
+
+        out
+    end children
+
+    mesh(self) -> Option[Mesh] =
+        if self.raw.mesh == null then None else Some(Mesh(self.gltf, self.raw.mesh))
+
+    skin(self) -> Option[Skin] =
+        if self.raw.skin == null then None else Some(Skin(self.gltf, self.raw.skin))
+
+    camera(self) -> Option[Camera] =
+        if self.raw.camera == null then None else Some(Camera(self.gltf, self.raw.camera))
+
+    light(self) -> Option[Light] =
+        if self.raw.light == null then None else Some(Light(self.gltf, self.raw.light))
+
+    // The initial morph-target weights, empty when the node has none.
+    weights(self) -> []f32
+        var out: []f32 = [0.0; self.raw.weights_count]
+
+        for i in 0..<self.raw.weights_count do out[i] = self.raw.weights[i]
+
+        out
+    end weights
+
+    // The TRS the node was written with. Each is `None` when the document gave a matrix, or gave
+    // nothing (which means identity, and is what `local_matrix` answers).
+    translation(self) -> Option[[3]f32] = if self.raw.has_translation != 0 then Some(self.raw.translation) else None
+
+    rotation(self) -> Option[[4]f32] = if self.raw.has_rotation != 0 then Some(self.raw.rotation) else None
+
+    scale(self) -> Option[[3]f32] = if self.raw.has_scale != 0 then Some(self.raw.scale) else None
+
+    // The `matrix` the node was written with, in column-major order.
+    matrix(self) -> Option[[16]f32] = if self.raw.has_matrix != 0 then Some(self.raw.matrix) else None
+
+    // The node's transform relative to its parent, as a column-major 4x4 matrix, whichever of
+    // matrix or TRS it was written with.
+    local_matrix(self) -> [16]f32
+        var m: [16]f32 = [0.0; 16]
+
+        c.node_transform_local(self.raw, &m[0])
+
+        m
+    end local_matrix
+
+    // The node's transform in the scene: every ancestor's `local_matrix` multiplied down to this one.
+    world_matrix(self) -> [16]f32
+        var m: [16]f32 = [0.0; 16]
+
+        c.node_transform_world(self.raw, &m[0])
+
+        m
+    end world_matrix
+
+    // The position of this node in `Gltf.nodes()`.
+    index(self) -> usize = c.node_index(self.gltf.raw, self.raw)
+end Node
+
+// A mesh: one or more primitives drawn together.
+struct Mesh
+    gltf: &Gltf
+    raw: *c.Mesh
+
+    name(self) -> string = text(self.raw.name)
+
+    // The JSON text of the mesh's `extras`, `""` when it has none.
+    extras(self) -> string = extras_text(self.gltf.raw, &self.raw.extras)
+
+    primitives(self) -> Buf[Primitive]
+        var out: Buf[Primitive] = buf()
+
+        for i in 0..<self.raw.primitives_count do out.push(Primitive(self.gltf, &self.raw.primitives[i]))
+
+        out
+    end primitives
+
+    // The default morph-target weights.
+    weights(self) -> []f32
+        var out: []f32 = [0.0; self.raw.weights_count]
+
+        for i in 0..<self.raw.weights_count do out[i] = self.raw.weights[i]
+
+        out
+    end weights
+
+    // `extras.targetNames`: what each morph target is called.
+    target_names(self) -> Buf[string]
+        var out: Buf[string] = buf()
+
+        for i in 0..<self.raw.target_names_count do out.push(text(self.raw.target_names[i]))
+
+        out
+    end target_names
+
+    index(self) -> usize = c.mesh_index(self.gltf.raw, self.raw)
+end Mesh
+
+// One draw call's worth of geometry: attribute accessors, optional indices and a material.
+struct Primitive
+    gltf: &Gltf
+    raw: *c.Primitive
+
+    mode(self) -> PrimitiveMode = PrimitiveMode.of(self.raw.`type`)
+
+    // `None` for a primitive drawn from its vertices in order.
+    indices(self) -> Option[Accessor] =
+        if self.raw.indices == null then None else Some(Accessor(self.gltf, self.raw.indices))
+
+    material(self) -> Option[Material] =
+        if self.raw.material == null then None else Some(Material(self.gltf, self.raw.material))
+
+    // Every attribute, in the document's order.
+    attributes(self) -> Buf[Attribute]
+        var out: Buf[Attribute] = buf()
+
+        for i in 0..<self.raw.attributes_count do out.push(Attribute(self.gltf, &self.raw.attributes[i]))
+
+        out
+    end attributes
+
+    // The first attribute of that kind, `TexCoord` with `set` 1 being `TEXCOORD_1`.
+    attribute(self, kind: AttributeType, set: int = 0) -> Option[Accessor]
+        val a = c.find_accessor(self.raw, kind.code(), set)
+
+        if a == null then None else Some(Accessor(self.gltf, a))
+    end attribute
+
+    // The morph targets: each a list of attributes holding displacements.
+    targets(self) -> Buf[Buf[Attribute]]
+        var out: Buf[Buf[Attribute]] = buf()
+
+        for i in 0..<self.raw.targets_count
+            var one: Buf[Attribute] = buf()
+            val t = &self.raw.targets[i]
+
+            for j in 0..<t.attributes_count do one.push(Attribute(self.gltf, &t.attributes[j]))
+
+            out.push(one)
+
+        out
+    end targets
+end Primitive
+
+// A vertex attribute: `POSITION`, `TEXCOORD_0`, `_CUSTOM`...
+struct Attribute
+    gltf: &Gltf
+    raw: *c.Attribute
+
+    // The name as written, such as `"TEXCOORD_0"`.
+    name(self) -> string = text(self.raw.name)
+
+    kind(self) -> AttributeType = AttributeType.of(self.raw.`type`)
+
+    // The `0` in `TEXCOORD_0`.
+    index(self) -> int = self.raw.index
+
+    accessor(self) -> Accessor = Accessor(self.gltf, self.raw.data)
+end Attribute
+
+// A typed view over a buffer view: `count` elements of one shape and one component type.
+struct Accessor
+    gltf: &Gltf
+    raw: *c.Accessor
+
+    name(self) -> string = text(self.raw.name)
+
+    count(self) -> usize = self.raw.count
+
+    component_type(self) -> ComponentType = ComponentType.of(self.raw.component_type)
+
+    kind(self) -> ElementType = ElementType.of(self.raw.`type`)
+
+    // Whether integer components stand for `-1..1` or `0..1` rather than themselves.
+    normalized(self) -> bool = self.raw.normalized != 0
+
+    // Byte offset into the buffer view, and bytes between elements (0 when the view decides).
+    offset(self) -> usize = self.raw.offset
+
+    stride(self) -> usize = self.raw.stride
+
+    // The declared `min` and `max`, one value per component. `None` when the document has none.
+    min(self) -> Option[[]f32] = if self.raw.has_min != 0 then Some(bounds(self.raw.min, self.kind())) else None
+
+    max(self) -> Option[[]f32] = if self.raw.has_max != 0 then Some(bounds(self.raw.max, self.kind())) else None
+
+    is_sparse(self) -> bool = self.raw.is_sparse != 0
+
+    // `None` for an accessor with no buffer view: all zeros, or entirely sparse.
+    buffer_view(self) -> Option[BufferView] =
+        if self.raw.buffer_view == null then None else Some(BufferView(self.gltf, self.raw.buffer_view))
+
+    // Every component of every element, as `f32`: `count * kind.components()` numbers. Integer
+    // components are converted, and **normalized ones are scaled to their float range**. Sparse
+    // substitutions are applied. An accessor with no buffer view unpacks to zeros.
+    floats(self) -> []f32
+        val n = c.accessor_unpack_floats(self.raw, null, 0)
+        var out: []f32 = [0.0; n]
+
+        c.accessor_unpack_floats(self.raw, as_mut_ptr(out), n)
+
+        out
+    end floats
+
+    // Element `i` as `f32`s, `None` if `i` is out of range or the accessor cannot be read.
+    //
+    // **The range check is this module's: cgltf's own `read_float` does no bounds check and would
+    // read whatever lies past the buffer view.**
+    element(self, i: usize) -> Option[[]f32]
+        if i >= self.raw.count then return None
+
+        val k = self.kind().components()
+        var out: []f32 = [0.0; k]
+
+        if c.accessor_read_float(self.raw, i, as_mut_ptr(out), k) != 0 then Some(out) else None
+    end element
+
+    // Element `i`'s components as unsigned integers, `None` when the accessor is not an integer one
+    // or `i` is out of range.
+    //
+    // **A float accessor is refused here**: cgltf's `read_uint` answers success and zeros for one.
+    element_uint(self, i: usize) -> Option[[]u32]
+        if i >= self.raw.count || self.component_type() == F32 then return None
+
+        val k = self.kind().components()
+        var out: []u32 = [0; k]
+
+        if c.accessor_read_uint(self.raw, i, as_mut_ptr(out), k) != 0 then Some(out) else None
+    end element_uint
+
+    // The value of element `i` of a scalar integer accessor: an index. 0 past the end.
+    index_at(self, i: usize) -> usize = if i >= self.raw.count then 0 else c.accessor_read_index(self.raw, i)
+
+    // Every element of a scalar integer accessor as `u32`. Empty where `count` is zero or the
+    // component type is `F32`.
+    indices(self) -> []u32
+        var out: []u32 = [0; self.raw.count]
+
+        c.accessor_unpack_indices(self.raw, ptr_cast(as_mut_ptr(out)), 4, self.raw.count)
+
+        out
+    end indices
+
+    // The position of this accessor in `Gltf.accessors()`.
+    position(self) -> usize = c.accessor_index(self.gltf.raw, self.raw)
+end Accessor
+
+private bounds(a: [16]f32, kind: ElementType) -> []f32
+    val k = kind.components()
+    var out: []f32 = [0.0; k]
+
+    for i in 0..<k do out[i] = a[i]
+
+    out
+end bounds
+
+// A byte range of a buffer, with an optional stride.
+struct BufferView
+    gltf: &Gltf
+    raw: *c.BufferView
+
+    name(self) -> string = text(self.raw.name)
+
+    buffer(self) -> Buffer = Buffer(self.gltf, self.raw.buffer)
+
+    offset(self) -> usize = self.raw.offset
+
+    size(self) -> usize = self.raw.size
+
+    // 0 where the accessors using the view decide.
+    stride(self) -> usize = self.raw.stride
+
+    // The bytes themselves, empty until the buffers are loaded. They live as long as the `Gltf`.
+    bytes(self) -> []const u8
+        val p = c.buffer_view_data(self.raw)
+
+        if p == null then [] else p[0..<self.raw.size]
+    end bytes
+
+    position(self) -> usize = c.buffer_view_index(self.gltf.raw, self.raw)
+end BufferView
+
+struct Buffer
+    gltf: &Gltf
+    raw: *c.Buffer
+
+    name(self) -> string = text(self.raw.name)
+
+    // Declared length in bytes.
+    size(self) -> usize = self.raw.size
+
+    // `""` for a `.glb`'s embedded buffer. A `data:` URI is returned as written.
+    uri(self) -> string = text(self.raw.uri)
+
+    // The loaded bytes, empty until `load_buffers`.
+    data(self) -> []const u8 = if self.raw.data == null then [] else self.raw.data[0..<self.raw.size]
+
+    position(self) -> usize = c.buffer_index(self.gltf.raw, self.raw)
+end Buffer
+
+// An image a texture names, by `uri` or by a buffer view. cgltf does not decode pixels.
+struct Image
+    gltf: &Gltf
+    raw: *c.Image
+
+    name(self) -> string = text(self.raw.name)
+
+    uri(self) -> string = text(self.raw.uri)
+
+    mime_type(self) -> string = text(self.raw.mime_type)
+
+    buffer_view(self) -> Option[BufferView] =
+        if self.raw.buffer_view == null then None else Some(BufferView(self.gltf, self.raw.buffer_view))
+
+    position(self) -> usize = c.image_index(self.gltf.raw, self.raw)
+end Image
+
+struct Sampler
+    gltf: &Gltf
+    raw: *c.Sampler
+
+    name(self) -> string = text(self.raw.name)
+
+    position(self) -> usize = c.sampler_index(self.gltf.raw, self.raw)
+
+    mag_filter(self) -> Filter = Filter.of(self.raw.mag_filter)
+
+    min_filter(self) -> Filter = Filter.of(self.raw.min_filter)
+
+    wrap_s(self) -> Wrap = Wrap.of(self.raw.wrap_s)
+
+    wrap_t(self) -> Wrap = Wrap.of(self.raw.wrap_t)
+end Sampler
+
+struct Texture
+    gltf: &Gltf
+    raw: *c.Texture
+
+    name(self) -> string = text(self.raw.name)
+
+    image(self) -> Option[Image] =
+        if self.raw.image == null then None else Some(Image(self.gltf, self.raw.image))
+
+    sampler(self) -> Option[Sampler] =
+        if self.raw.sampler == null then None else Some(Sampler(self.gltf, self.raw.sampler))
+
+    position(self) -> usize = c.texture_index(self.gltf.raw, self.raw)
+end Texture
+
+// A texture as a material uses it.
+struct TextureView
+    texture: Texture
+    texcoord: int
+
+    // The normal map's scale, or the occlusion map's strength.
+    scale: f32
+end TextureView
+
+private texture_view(g: &Gltf, tv: *c.TextureView) -> Option[TextureView] =
+    if tv.texture == null then None else Some(TextureView(Texture(g, tv.texture), tv.texcoord, tv.scale))
+
+// A material. The metallic-roughness model and the base properties are here; the extensions
+// (`KHR_materials_clearcoat`, `_sheen`, `_volume`...) are the structs on `raw`.
+struct Material
+    gltf: &Gltf
+    raw: *c.Material
+
+    name(self) -> string = text(self.raw.name)
+
+    // The JSON text of the material's `extras`, `""` when it has none.
+    extras(self) -> string = extras_text(self.gltf.raw, &self.raw.extras)
+
+    // Whether the document used `pbrMetallicRoughness`. The four below answer their defaults
+    // (white, fully metallic, fully rough) when it did not.
+    has_metallic_roughness(self) -> bool = self.raw.has_pbr_metallic_roughness != 0
+
+    base_color_factor(self) -> [4]f32 = self.raw.pbr_metallic_roughness.base_color_factor
+
+    metallic_factor(self) -> f32 = self.raw.pbr_metallic_roughness.metallic_factor
+
+    roughness_factor(self) -> f32 = self.raw.pbr_metallic_roughness.roughness_factor
+
+    base_color_texture(self) -> Option[TextureView] =
+        texture_view(self.gltf, &self.raw.pbr_metallic_roughness.base_color_texture)
+
+    metallic_roughness_texture(self) -> Option[TextureView] =
+        texture_view(self.gltf, &self.raw.pbr_metallic_roughness.metallic_roughness_texture)
+
+    normal_texture(self) -> Option[TextureView] = texture_view(self.gltf, &self.raw.normal_texture)
+
+    occlusion_texture(self) -> Option[TextureView] = texture_view(self.gltf, &self.raw.occlusion_texture)
+
+    emissive_texture(self) -> Option[TextureView] = texture_view(self.gltf, &self.raw.emissive_texture)
+
+    emissive_factor(self) -> [3]f32 = self.raw.emissive_factor
+
+    alpha_mode(self) -> AlphaMode = AlphaMode.of(self.raw.alpha_mode)
+
+    alpha_cutoff(self) -> f32 = self.raw.alpha_cutoff
+
+    double_sided(self) -> bool = self.raw.double_sided != 0
+
+    // `KHR_materials_unlit`.
+    unlit(self) -> bool = self.raw.unlit != 0
+
+    position(self) -> usize = c.material_index(self.gltf.raw, self.raw)
+end Material
+
+// A skin: the joints a mesh is bound to and their inverse bind matrices.
+struct Skin
+    gltf: &Gltf
+    raw: *c.Skin
+
+    name(self) -> string = text(self.raw.name)
+
+    joints(self) -> Buf[Node]
+        var out: Buf[Node] = buf()
+
+        for i in 0..<self.raw.joints_count do out.push(Node(self.gltf, self.raw.joints[i]))
+
+        out
+    end joints
+
+    skeleton(self) -> Option[Node] =
+        if self.raw.skeleton == null then None else Some(Node(self.gltf, self.raw.skeleton))
+
+    // One `Mat4` accessor, a matrix per joint.
+    inverse_bind_matrices(self) -> Option[Accessor] =
+        if self.raw.inverse_bind_matrices == null then None
+        else Some(Accessor(self.gltf, self.raw.inverse_bind_matrices))
+
+    position(self) -> usize = c.skin_index(self.gltf.raw, self.raw)
+end Skin
+
+// A camera, perspective or orthographic.
+struct Camera
+    gltf: &Gltf
+    raw: *c.Camera
+
+    name(self) -> string = text(self.raw.name)
+
+    kind(self) -> CameraKind = CameraKind.of(self.raw.`type`)
+
+    // Perspective cameras: vertical field of view in radians, and the clipping planes. `zfar` is
+    // `None` for an infinite projection, `aspect_ratio` for the viewport's.
+    yfov(self) -> f32 = self.raw.data.perspective.yfov
+
+    aspect_ratio(self) -> Option[f32] =
+        if self.raw.data.perspective.has_aspect_ratio != 0 then Some(self.raw.data.perspective.aspect_ratio) else None
+
+    perspective_znear(self) -> f32 = self.raw.data.perspective.znear
+
+    perspective_zfar(self) -> Option[f32] =
+        if self.raw.data.perspective.has_zfar != 0 then Some(self.raw.data.perspective.zfar) else None
+
+    // Orthographic cameras: half the view's width and height, and the clipping planes.
+    xmag(self) -> f32 = self.raw.data.orthographic.xmag
+
+    ymag(self) -> f32 = self.raw.data.orthographic.ymag
+
+    orthographic_znear(self) -> f32 = self.raw.data.orthographic.znear
+
+    orthographic_zfar(self) -> f32 = self.raw.data.orthographic.zfar
+
+    position(self) -> usize = c.camera_index(self.gltf.raw, self.raw)
+end Camera
+
+// A `KHR_lights_punctual` light.
+struct Light
+    gltf: &Gltf
+    raw: *c.Light
+
+    name(self) -> string = text(self.raw.name)
+
+    kind(self) -> LightKind = LightKind.of(self.raw.`type`)
+
+    color(self) -> [3]f32 = self.raw.color
+
+    intensity(self) -> f32 = self.raw.intensity
+
+    // 0 means unlimited.
+    range(self) -> f32 = self.raw.range
+
+    spot_inner_cone_angle(self) -> f32 = self.raw.spot_inner_cone_angle
+
+    spot_outer_cone_angle(self) -> f32 = self.raw.spot_outer_cone_angle
+
+    position(self) -> usize = c.light_index(self.gltf.raw, self.raw)
+end Light
+
+// An animation: samplers of keyframes, and channels aiming them at node properties.
+struct Animation
+    gltf: &Gltf
+    raw: *c.Animation
+
+    name(self) -> string = text(self.raw.name)
+
+    samplers(self) -> Buf[AnimationSampler]
+        var out: Buf[AnimationSampler] = buf()
+
+        for i in 0..<self.raw.samplers_count do out.push(AnimationSampler(self.gltf, &self.raw.samplers[i]))
+
+        out
+    end samplers
+
+    channels(self) -> Buf[Channel]
+        var out: Buf[Channel] = buf()
+
+        for i in 0..<self.raw.channels_count do out.push(Channel(self.gltf, &self.raw.channels[i]))
+
+        out
+    end channels
+
+    position(self) -> usize = c.animation_index(self.gltf.raw, self.raw)
+end Animation
+
+struct AnimationSampler
+    gltf: &Gltf
+    raw: *c.AnimationSampler
+
+    // Keyframe times, a scalar accessor in seconds.
+    input(self) -> Accessor = Accessor(self.gltf, self.raw.input)
+
+    // The values, one element per keyframe (three per keyframe for `CubicSpline`).
+    output(self) -> Accessor = Accessor(self.gltf, self.raw.output)
+
+    interpolation(self) -> Interpolation = Interpolation.of(self.raw.interpolation)
+end AnimationSampler
+
+struct Channel
+    gltf: &Gltf
+    raw: *c.AnimationChannel
+
+    sampler(self) -> AnimationSampler = AnimationSampler(self.gltf, self.raw.sampler)
+
+    // `None` for a channel that targets no node (an extension's).
+    target_node(self) -> Option[Node] =
+        if self.raw.target_node == null then None else Some(Node(self.gltf, self.raw.target_node))
+
+    target_path(self) -> AnimationPath = AnimationPath.of(self.raw.target_path)
+end Channel
+
+// ## Free functions
+
+// Decode `%XX` escapes in a URI, as glTF `uri` values need before they name a file. Answers
+// the decoded text; `"a%20b.bin"` is `"a b.bin"`.
+decode_uri(uri: string) -> string
+    val cs = cstring(uri)
+    val n = c.decode_uri(cs.ptr)
+
+    from_utf8_lossy(cs.ptr[0..<n])
+end decode_uri
+
+// Decode padded base64 text, the payload of a `data:` URI. `None` when the text is not a whole
+// number of four-character groups or holds a character outside the base64 alphabet. cgltf is told
+// the decoded length, so it is worked out here from the `=` padding rather than trusted from the
+// input, and cgltf never reads past the text.
+decode_base64(base64: string) -> Option[[]u8]
+    if base64.len % 4 != 0 then return None
+
+    var pad: usize = 0
+
+    if base64.len > 0 && base64.bytes[base64.len - 1] == u8('=') then pad += 1
+    if base64.len > 1 && base64.bytes[base64.len - 2] == u8('=') then pad += 1
+
+    val size = base64.len / 4 * 3 - pad
+    val cs = cstring(base64)
+    var o = options()
+    var out: *u8 = null
+
+    if c.load_buffer_base64(&o, size, cs.ptr, &out) != c.RESULT_SUCCESS then return None
+
+    var bytes: []u8 = [0; size]
+
+    for i in 0..<size do bytes[i] = out[i]
+
+    c.release(out)
+
+    Some(bytes)
+end decode_base64

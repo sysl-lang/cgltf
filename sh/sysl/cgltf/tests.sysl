@@ -1,0 +1,1257 @@
+module sh.sysl.cgltf
+@tests
+
+import sysl.fs.{read_bytes, write_text, make_temp_dir, remove_dir_all}
+import sysl.path.join
+import sysl.buf.{Buf, buf}
+import sysl.slices.as_mut_ptr
+import sysl.text.{cstring, from_utf8_lossy}
+import sh.sysl.cgltf.c
+
+// What this binding claims, run by `sysl test .`.
+//
+// **The oracle is the Khronos glTF-Sample-Assets models in `models/`, read against their own JSON.**
+// Every expected number below was read off the `.gltf` text in that directory, not off cgltf's
+// answer: a count, an index, a name, a matrix, a material factor. The binary data has a second,
+// independent oracle: an accessor's `min` and `max` are written in the JSON by the exporter that
+// wrote the buffer, so unpacking the floats and taking the extremes ourselves must reproduce them
+// (`declared_bounds_match_the_data`). A binding that read the wrong stride, offset or component
+// width cannot pass that, whatever the JSON says.
+//
+// The models are chosen to differ: `Box` has a matrix node and a coloured material, in three
+// containers (external files, embedded `data:` URIs, `.glb`); `BoxTextured` has a texture, an image
+// and a sampler; `SimpleSkin` has a skin, joints, weights and an animation; `BoxAnimated` has two
+// meshes and two channels with different paths.
+
+private close(a: f32, b: f32) -> bool = (a - b) < 0.000001 && (b - a) < 0.000001
+
+private box() -> &Gltf = load("models/Box/glTF/Box.gltf").unwrap()
+
+private textured() -> &Gltf = load("models/BoxTextured/glTF/BoxTextured.gltf").unwrap()
+
+private skin() -> &Gltf = load("models/SimpleSkin/glTF/SimpleSkin.gltf").unwrap()
+
+private animated() -> &Gltf = load("models/BoxAnimated/glTF-Binary/BoxAnimated.glb").unwrap()
+
+// -- The asset block and the collections ----------------------------------------------------------
+
+@test("Box.gltf: the asset block")
+box_asset()
+    val g = box()
+
+    assert_eq(g.version(), "2.0")
+    assert_eq(g.generator(), "COLLADA2GLTF")
+    assert_eq(g.min_version(), "")
+    assert_eq(g.copyright(), "")
+    assert(g.kind() == Gltf)
+
+@test("Box.gltf: collection sizes are the JSON's")
+box_counts()
+    val g = box()
+
+    assert_eq(g.scenes().len(), 1)
+    assert_eq(g.nodes().len(), 2)
+    assert_eq(g.meshes().len(), 1)
+    assert_eq(g.materials().len(), 1)
+    assert_eq(g.accessors().len(), 3)
+    assert_eq(g.buffer_views().len(), 2)
+    assert_eq(g.buffers().len(), 1)
+
+    // Nothing else is in the file.
+    assert_eq(g.images().len(), 0)
+    assert_eq(g.textures().len(), 0)
+    assert_eq(g.samplers().len(), 0)
+    assert_eq(g.skins().len(), 0)
+    assert_eq(g.cameras().len(), 0)
+    assert_eq(g.lights().len(), 0)
+    assert_eq(g.animations().len(), 0)
+    assert_eq(g.variants().len(), 0)
+    assert_eq(g.extensions_used().len(), 0)
+    assert_eq(g.extensions_required().len(), 0)
+
+@test("Box.gltf: the default scene names the root node")
+box_scene()
+    val g = box()
+    val s = g.scene().unwrap()
+
+    assert_eq(s.nodes().len(), 1)
+    assert_eq(s.nodes()[0].index(), 0)
+    assert_eq(s.name(), "")
+
+@test("Box.gltf: node 0 has a matrix and a child, node 1 a mesh")
+box_nodes()
+    val g = box()
+    val n = g.nodes()
+
+    assert(n[0].parent().is_none())
+    assert_eq(n[0].children().len(), 1)
+    assert_eq(n[0].children()[0].index(), 1)
+    assert(n[0].mesh().is_none())
+
+    assert(n[1].parent().unwrap().index() == 0)
+    assert(n[1].mesh().is_some())
+    assert_eq(n[1].mesh().unwrap().index(), 0)
+    assert(n[1].skin().is_none())
+    assert(n[1].camera().is_none())
+    assert(n[1].light().is_none())
+
+    // The `matrix` in the JSON: a quarter turn about x, column-major.
+    val m = n[0].matrix().unwrap()
+    val want: [16]f32 = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    for i in 0..<16 do assert(close(m[i], want[i]))
+
+    assert(n[0].translation().is_none())
+    assert(n[0].rotation().is_none())
+    assert(n[0].scale().is_none())
+    assert(n[1].matrix().is_none())
+
+@test("Box.gltf: a node's local and world matrices")
+box_matrices()
+    val g = box()
+    val n = g.nodes()
+    val want: [16]f32 = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    val ident: [16]f32 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    val l0 = n[0].local_matrix()
+    val l1 = n[1].local_matrix()
+    val w1 = n[1].world_matrix()
+
+    for i in 0..<16
+        assert(close(l0[i], want[i]))
+
+        // Node 1 has no transform, so it is the identity locally and inherits node 0's in the world.
+        assert(close(l1[i], ident[i]))
+        assert(close(w1[i], want[i]))
+
+@test("Box.gltf: the mesh and its one primitive")
+box_mesh()
+    val g = box()
+    val m = g.meshes()[0]
+
+    assert_eq(m.name(), "Mesh")
+    assert_eq(m.primitives().len(), 1)
+    assert_eq(m.weights().len, 0)
+    assert_eq(m.target_names().len(), 0)
+
+    val p = m.primitives()[0]
+
+    assert(p.mode() == Triangles)
+    assert_eq(p.attributes().len(), 2)
+    assert_eq(p.targets().len(), 0)
+    assert_eq(p.indices().unwrap().position(), 0)
+    assert_eq(p.material().unwrap().position(), 0)
+
+@test("Box.gltf: attributes are found by kind, and the set number matters")
+box_attributes()
+    val g = box()
+    val p = g.meshes()[0].primitives()[0]
+
+    // `"NORMAL": 1, "POSITION": 2`: the numbers are accessor indices, and the order is by name.
+    assert_eq(p.attribute(Normal).unwrap().position(), 1)
+    assert_eq(p.attribute(Position).unwrap().position(), 2)
+    assert(p.attribute(TexCoord).is_none())
+    assert(p.attribute(Position, 1).is_none())
+    assert(p.attribute(Joints).is_none())
+    assert(p.attribute(Color).is_none())
+
+    val attrs = p.attributes()
+    var names: Buf[string] = buf()
+
+    for a in attrs
+        names.push(a.name())
+
+        assert_eq(a.index(), 0)
+
+    assert(names.len() == 2)
+    assert(names[0] == "NORMAL" || names[1] == "NORMAL")
+    assert(names[0] == "POSITION" || names[1] == "POSITION")
+
+    for a in attrs
+        if a.name() == "NORMAL" then assert(a.kind() == Normal)
+        if a.name() == "POSITION" then assert(a.kind() == Position)
+
+        assert(a.accessor().count() == 24)
+
+// -- Accessors ------------------------------------------------------------------------------------
+
+@test("Box.gltf: the index accessor")
+box_indices_accessor()
+    val g = box()
+    val a = g.accessors()[0]
+
+    assert_eq(a.count(), 36)
+    assert(a.component_type() == U16)
+    assert(a.kind() == Scalar)
+    assert(!a.normalized())
+    assert(!a.is_sparse())
+    assert_eq(a.offset(), 0)
+    assert_eq(a.min().unwrap()[0], 0.0)
+    assert_eq(a.max().unwrap()[0], 23.0)
+    assert_eq(a.min().unwrap().len, 1)
+
+    // Reads: all of them, one of them, and past the end.
+    val ix = a.indices()
+
+    assert_eq(ix.len, 36)
+
+    var top: u32 = 0
+
+    for i in 0..<ix.len
+        if ix[i] > top then top = ix[i]
+
+        assert_eq(usize(ix[i]), a.index_at(i))
+
+    assert_eq(top, 23)
+    assert_eq(a.element_uint(35).unwrap()[0], ix[35])
+    assert(a.element_uint(36).is_none())
+
+@test("Box.gltf: the normal and position accessors")
+box_vertex_accessors()
+    val g = box()
+    val n = g.accessors()[1]
+    val p = g.accessors()[2]
+
+    assert(n.kind() == Vec3)
+    assert(p.kind() == Vec3)
+    assert(n.component_type() == F32)
+    assert_eq(n.count(), 24)
+    assert_eq(p.count(), 24)
+
+    // `byteOffset` 0 and 288 into the same view.
+    assert_eq(n.offset(), 0)
+    assert_eq(p.offset(), 288)
+
+    assert(n.min().unwrap()[0] == -1.0 && n.max().unwrap()[2] == 1.0)
+    assert(p.min().unwrap()[1] == -0.5 && p.max().unwrap()[1] == 0.5)
+    assert_eq(p.min().unwrap().len, 3)
+
+    assert_eq(n.floats().len, 72)
+    assert_eq(p.floats().len, 72)
+
+    // The two accessors share a view and differ in offset, so their data differ.
+    assert(n.floats()[0] != p.floats()[0] || n.floats()[1] != p.floats()[1])
+
+@test("Box.gltf: one element of an accessor")
+box_element()
+    val g = box()
+    val p = g.accessors()[2]
+    val all = p.floats()
+    val e = p.element(5).unwrap()
+
+    assert_eq(e.len, 3)
+    assert_eq(e[0], all[15])
+    assert_eq(e[1], all[16])
+    assert_eq(e[2], all[17])
+    assert(p.element(24).is_none())
+
+    // A float accessor is not an unsigned integer one.
+    assert(p.element_uint(0).is_none())
+
+@test("every declared min and max is what the data holds")
+declared_bounds_match_the_data()
+    for g in [box(), textured(), skin(), animated()]
+        for a in g.accessors()
+            if a.min().is_some()
+                val k = a.kind().components()
+                val fs = a.floats()
+                val lo = a.min().unwrap()
+                val hi = a.max().unwrap()
+
+                assert_eq(fs.len, a.count() * k)
+
+                for j in 0..<k
+                    var mn = fs[j]
+                    var mx = fs[j]
+
+                    for i in 0..<a.count()
+                        val v = fs[i * k + j]
+
+                        if v < mn then mn = v
+                        if v > mx then mx = v
+
+                    assert(close(mn, lo[j]))
+                    assert(close(mx, hi[j]))
+
+// -- Buffers --------------------------------------------------------------------------------------
+
+@test("Box.gltf: buffer views and the buffer")
+box_buffers()
+    val g = box()
+    val v = g.buffer_views()
+    val b = g.buffers()[0]
+
+    assert_eq(v[0].offset(), 576)
+    assert_eq(v[0].size(), 72)
+    assert_eq(v[0].stride(), 0)
+    assert_eq(v[1].offset(), 0)
+    assert_eq(v[1].size(), 576)
+    assert_eq(v[1].stride(), 12)
+    assert_eq(v[0].buffer().position(), 0)
+    assert_eq(v[0].position(), 0)
+    assert_eq(v[1].bytes().len, 576)
+    assert_eq(v[0].bytes().len, 72)
+
+    assert_eq(b.size(), 648)
+    assert_eq(b.uri(), "Box0.bin")
+    assert_eq(b.data().len, 648)
+    assert_eq(b.name(), "")
+
+    // The index view's bytes are the buffer's bytes from 576.
+    for i in 0..<72 do assert_eq(v[0].bytes()[i], b.data()[576 + i])
+
+@test("a document parsed but not loaded has views and no bytes")
+unloaded_buffers_are_empty()
+    val bytes = read_bytes("models/Box/glTF/Box.gltf").unwrap()
+    val g = parse(bytes).unwrap()
+
+    assert_eq(g.buffers()[0].size(), 648)
+    assert_eq(g.buffers()[0].data().len, 0)
+    assert_eq(g.buffer_views()[0].bytes().len, 0)
+
+    // Loading attaches them.
+    g.load_buffers("models/Box/glTF/Box.gltf").unwrap()
+
+    assert_eq(g.buffers()[0].data().len, 648)
+
+@test("Box.gltf: the material")
+box_material()
+    val g = box()
+    val m = g.materials()[0]
+
+    assert_eq(m.name(), "Red")
+    assert(m.has_metallic_roughness())
+    assert_eq(m.metallic_factor(), 0.0)
+    assert_eq(m.roughness_factor(), 1.0)
+
+    val c = m.base_color_factor()
+
+    assert(close(c[0], 0.8) && c[1] == 0.0 && c[2] == 0.0 && c[3] == 1.0)
+    assert(m.base_color_texture().is_none())
+    assert(m.metallic_roughness_texture().is_none())
+    assert(m.normal_texture().is_none())
+    assert(m.occlusion_texture().is_none())
+    assert(m.emissive_texture().is_none())
+    assert(m.alpha_mode() == Opaque)
+    assert(!m.double_sided())
+    assert(!m.unlit())
+    assert_eq(m.emissive_factor()[0], 0.0)
+
+// -- The three containers -------------------------------------------------------------------------
+
+@test("the same Box in three containers has the same geometry")
+box_in_three_containers()
+    val a = load("models/Box/glTF/Box.gltf").unwrap().accessors()[2].floats()
+    val b = load("models/Box/glTF-Embedded/Box.gltf").unwrap().accessors()[2].floats()
+    val c = load("models/Box/glTF-Binary/Box.glb").unwrap().accessors()[2].floats()
+
+    assert_eq(a.len, 72)
+    assert_eq(b.len, 72)
+    assert_eq(c.len, 72)
+
+    for i in 0..<72
+        assert_eq(a[i], b[i])
+        assert_eq(a[i], c[i])
+
+@test("an embedded buffer's data: URI is decoded by load")
+embedded_buffer()
+    val g = load("models/Box/glTF-Embedded/Box.gltf").unwrap()
+
+    assert(g.buffers()[0].uri().starts_with("data:"))
+    assert_eq(g.buffers()[0].data().len, 648)
+    assert(g.kind() == Gltf)
+
+@test("a .glb has a binary chunk and no uri")
+glb_container()
+    val g = load("models/Box/glTF-Binary/Box.glb").unwrap()
+
+    assert(g.kind() == Glb)
+    assert_eq(g.buffers()[0].uri(), "")
+    assert(g.bin().len >= 648)
+    assert(g.json().starts_with("{"))
+    assert_eq(g.version(), "2.0")
+
+// A `.glb` parsed from a buffer that is gone by the time the document is read: `parse` keeps its
+// own copy, because the binary chunk would otherwise point into freed memory.
+private glb_from_a_dropped_buffer() -> &Gltf
+    val bytes = read_bytes("models/Box/glTF-Binary/Box.glb").unwrap()
+    val g = parse(bytes).unwrap()
+
+    g.load_buffers("models/Box/glTF-Binary/Box.glb").unwrap()
+
+    g
+
+@test("parse outlives the bytes it was given")
+parse_copies_its_input()
+    val g = glb_from_a_dropped_buffer()
+    val want = load("models/Box/glTF-Binary/Box.glb").unwrap().accessors()[2].floats()
+    val got = g.accessors()[2].floats()
+
+    assert_eq(got.len, 72)
+
+    for i in 0..<72 do assert_eq(got[i], want[i])
+
+// -- BoxTextured ----------------------------------------------------------------------------------
+
+@test("BoxTextured: the texture, its image and its sampler")
+textured_texture()
+    val g = textured()
+
+    assert_eq(g.textures().len(), 1)
+    assert_eq(g.images().len(), 1)
+    assert_eq(g.samplers().len(), 1)
+
+    val m = g.materials()[0]
+    val tv = m.base_color_texture().unwrap()
+
+    assert_eq(m.name(), "Texture")
+    assert_eq(tv.texcoord, 0)
+    assert_eq(tv.texture.position(), 0)
+
+    val img = tv.texture.image().unwrap()
+
+    assert_eq(img.uri(), "CesiumLogoFlat.png")
+    assert(img.buffer_view().is_none())
+    assert_eq(img.position(), 0)
+
+    // `"magFilter": 9729, "minFilter": 9986, "wrapS": 10497, "wrapT": 10497`.
+    val s = tv.texture.sampler().unwrap()
+
+    assert(s.mag_filter() == Linear)
+    assert(s.min_filter() == NearestMipmapLinear)
+    assert(s.wrap_s() == Repeat)
+    assert(s.wrap_t() == Repeat)
+
+@test("BoxTextured: texture coordinates")
+textured_texcoords()
+    val g = textured()
+    val p = g.meshes()[0].primitives()[0]
+    val t = p.attribute(TexCoord).unwrap()
+
+    assert(t.kind() == Vec2)
+    assert_eq(t.count(), 24)
+    assert_eq(t.max().unwrap()[0], 6.0)
+    assert_eq(t.max().unwrap()[1], 1.0)
+    assert_eq(t.floats().len, 48)
+
+    // The view is interleaved at 8 bytes, which is the accessor's stride.
+    assert_eq(t.buffer_view().unwrap().stride(), 8)
+    assert(p.attribute(TexCoord, 1).is_none())
+
+// -- SimpleSkin -----------------------------------------------------------------------------------
+
+@test("SimpleSkin: the skin and its joints")
+skin_joints()
+    val g = skin()
+
+    assert_eq(g.skins().len(), 1)
+    assert_eq(g.buffers().len(), 4)
+
+    val s = g.skins()[0]
+    val j = s.joints()
+
+    assert_eq(j.len(), 2)
+    assert_eq(j[0].index(), 1)
+    assert_eq(j[1].index(), 2)
+    assert(s.skeleton().is_none())
+    assert_eq(s.inverse_bind_matrices().unwrap().position(), 4)
+    assert(s.inverse_bind_matrices().unwrap().kind() == Mat4)
+    assert_eq(s.inverse_bind_matrices().unwrap().count(), 2)
+    assert_eq(s.position(), 0)
+
+    // Node 0 is skinned and meshed; node 2 is a joint under node 1.
+    assert_eq(g.nodes()[0].skin().unwrap().position(), 0)
+    assert(g.nodes()[0].mesh().is_some())
+    assert_eq(g.nodes()[2].parent().unwrap().index(), 1)
+
+@test("SimpleSkin: a TRS node")
+skin_trs()
+    val g = skin()
+    val n = g.nodes()[2]
+    val t = n.translation().unwrap()
+    val r = n.rotation().unwrap()
+
+    assert(t[0] == 0.0 && t[1] == 1.0 && t[2] == 0.0)
+    assert(r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0 && r[3] == 1.0)
+    assert(n.scale().is_none())
+    assert(n.matrix().is_none())
+
+    // Its local matrix is the translation, and its world matrix has no other contribution (node 1 is
+    // the identity), so the y translation is the only difference from the identity.
+    val l = n.local_matrix()
+    val w = n.world_matrix()
+
+    assert(close(l[13], 1.0) && close(l[12], 0.0) && close(l[14], 0.0) && close(l[15], 1.0))
+    assert(close(w[13], 1.0))
+
+@test("SimpleSkin: joints and weights are per-vertex data")
+skin_vertex_data()
+    val g = skin()
+    val p = g.meshes()[0].primitives()[0]
+    val pos = p.attribute(Position).unwrap()
+    val joints = p.attribute(Joints).unwrap()
+    val weights = p.attribute(Weights).unwrap()
+
+    assert_eq(pos.count(), 10)
+    assert(joints.kind() == Vec4)
+    assert(joints.component_type() == U16)
+    assert(weights.kind() == Vec4)
+    assert(weights.component_type() == F32)
+
+    // A vertex's four weights sum to one, and a joint index names one of the two joints.
+    val w = weights.floats()
+
+    for v in 0..<10
+        var sum: f32 = 0.0
+
+        for k in 0..<4 do sum += w[v * 4 + k]
+
+        assert(close(sum, 1.0))
+
+        val j = joints.element_uint(v).unwrap()
+
+        for k in 0..<4 do assert(j[k] < 2)
+
+    // `indices` is a 24-entry triangle list over the 10 vertices.
+    val ix = p.indices().unwrap().indices()
+
+    assert_eq(ix.len, 24)
+
+    for i in 0..<ix.len do assert(ix[i] < 10)
+
+@test("SimpleSkin: the inverse bind matrices")
+skin_inverse_bind()
+    val g = skin()
+    val m = g.skins()[0].inverse_bind_matrices().unwrap().floats()
+
+    assert_eq(m.len, 32)
+
+    // The first joint's bind pose is the identity; the second's is a translation down by one.
+    assert(close(m[0], 1.0) && close(m[5], 1.0) && close(m[10], 1.0) && close(m[15], 1.0))
+    assert(close(m[13], 0.0))
+    assert(close(m[16 + 13], -1.0))
+
+@test("SimpleSkin: the animation")
+skin_animation()
+    val g = skin()
+
+    assert_eq(g.animations().len(), 1)
+
+    val a = g.animations()[0]
+
+    assert_eq(a.samplers().len(), 1)
+    assert_eq(a.channels().len(), 1)
+    assert_eq(a.position(), 0)
+
+    val ch = a.channels()[0]
+
+    assert(ch.target_path() == Rotation)
+    assert_eq(ch.target_node().unwrap().index(), 2)
+
+    val s = ch.sampler()
+
+    assert(s.interpolation() == Linear)
+    assert_eq(s.input().count(), 12)
+    assert(s.input().kind() == Scalar)
+    assert_eq(s.input().max().unwrap()[0], 5.5)
+    assert_eq(s.input().min().unwrap()[0], 0.0)
+    assert(s.output().kind() == Vec4)
+    assert_eq(s.output().count(), 12)
+
+    // Keyframe times rise.
+    val t = s.input().floats()
+
+    for i in 1..<12 do assert(t[i] > t[i - 1])
+
+// -- BoxAnimated ----------------------------------------------------------------------------------
+
+@test("BoxAnimated: two meshes and their materials")
+animated_meshes()
+    val g = animated()
+
+    assert(g.kind() == Glb)
+    assert_eq(g.meshes().len(), 2)
+    assert_eq(g.meshes()[0].name(), "inner_box")
+    assert_eq(g.meshes()[1].name(), "outer_box")
+    assert_eq(g.materials().len(), 2)
+    assert_eq(g.materials()[0].name(), "inner")
+    assert_eq(g.materials()[1].name(), "outer")
+
+    val c0 = g.materials()[0].base_color_factor()
+    val c1 = g.materials()[1].base_color_factor()
+
+    assert(close(c0[0], 0.8) && close(c0[1], 0.415942) && close(c0[2], 0.795292) && c0[3] == 1.0)
+    assert(close(c1[0], 0.301604) && close(c1[1], 0.533542) && close(c1[2], 0.8) && c1[3] == 1.0)
+
+    // Scene nodes are `[3, 0]`, and node 2 is the inner mesh's.
+    val s = g.scene().unwrap().nodes()
+
+    assert_eq(s.len(), 2)
+    assert_eq(s[0].index(), 3)
+    assert_eq(s[1].index(), 0)
+    assert_eq(g.nodes()[3].mesh().unwrap().name(), "outer_box")
+    assert_eq(g.nodes()[2].mesh().unwrap().name(), "inner_box")
+
+    val p0 = g.meshes()[0].primitives()[0]
+    val p1 = g.meshes()[1].primitives()[0]
+
+    assert_eq(p0.attribute(Position).unwrap().count(), 96)
+    assert_eq(p1.attribute(Position).unwrap().count(), 224)
+    assert_eq(p0.indices().unwrap().count(), 186)
+    assert_eq(p1.indices().unwrap().count(), 576)
+    assert_eq(p0.material().unwrap().name(), "inner")
+
+@test("BoxAnimated: two channels with different paths")
+animated_channels()
+    val g = animated()
+    val a = g.animations()[0]
+
+    assert_eq(a.samplers().len(), 2)
+    assert_eq(a.channels().len(), 2)
+
+    val c0 = a.channels()[0]
+    val c1 = a.channels()[1]
+
+    assert(c0.target_path() == Rotation)
+    assert_eq(c0.target_node().unwrap().index(), 2)
+    assert(c1.target_path() == Translation)
+    assert_eq(c1.target_node().unwrap().index(), 0)
+
+    assert_eq(c0.sampler().input().count(), 2)
+    assert_eq(c0.sampler().input().min().unwrap()[0], 1.25)
+    assert_eq(c0.sampler().input().max().unwrap()[0], 2.5)
+    assert(c0.sampler().output().kind() == Vec4)
+    assert_eq(c1.sampler().input().count(), 4)
+    assert(close(c1.sampler().input().max().unwrap()[0], 3.7083299))
+    assert(c1.sampler().output().kind() == Vec3)
+    assert(close(c1.sampler().output().max().unwrap()[1], 2.52))
+
+    // A rotation node written as a quaternion with negative zeros.
+    val r = g.nodes()[0].rotation().unwrap()
+
+    assert(close(r[3], -1.0))
+
+// -- Element shapes -------------------------------------------------------------------------------
+
+@test("component widths and element shapes")
+shapes()
+    assert_eq(I8.size(), 1)
+    assert_eq(U8.size(), 1)
+    assert_eq(I16.size(), 2)
+    assert_eq(U16.size(), 2)
+    assert_eq(U32.size(), 4)
+    assert_eq(F32.size(), 4)
+    assert_eq(ComponentType.Invalid.size(), 0)
+
+    assert_eq(Scalar.components(), 1)
+    assert_eq(Vec2.components(), 2)
+    assert_eq(Vec3.components(), 3)
+    assert_eq(Vec4.components(), 4)
+    assert_eq(Mat2.components(), 4)
+    assert_eq(Mat3.components(), 9)
+    assert_eq(Mat4.components(), 16)
+
+    assert_eq(Vec3.byte_size(F32), 12)
+    assert_eq(Mat4.byte_size(F32), 64)
+    assert_eq(Vec4.byte_size(U16), 8)
+
+    // glTF pads matrix columns to four bytes: a byte `Mat2` takes 8, a byte or short `Mat3` 12 per
+    // component width.
+    assert_eq(Mat2.byte_size(U8), 8)
+    assert_eq(Mat3.byte_size(I8), 12)
+    assert_eq(Mat3.byte_size(U16), 24)
+    assert_eq(Mat2.byte_size(U16), 8)
+
+@test("every enumeration round-trips through cgltf's own numbers")
+codes_round_trip()
+    for t in [I8, U8, I16, U16, U32, F32] do assert(ComponentType.of(t.code()) == t)
+    for t in [Scalar, Vec2, Vec3, Vec4, Mat2, Mat3, Mat4] do assert(ElementType.of(t.code()) == t)
+
+    for t in [Position, Normal, Tangent, TexCoord, Color, Joints, Weights, Custom]
+        assert(AttributeType.of(t.code()) == t)
+
+    // Each is distinct from its neighbours.
+    assert(ComponentType.F32.code() != ComponentType.U32.code())
+    assert(ElementType.Vec3.code() != ElementType.Vec4.code())
+    assert(ComponentType.Invalid.code() == c.COMPONENT_TYPE_INVALID)
+
+// -- Errors ---------------------------------------------------------------------------------------
+
+private expect_error(r: Result[&Gltf, Error], want: Error)
+    r match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == want)
+
+@test("a missing file is FileNotFound")
+missing_file()
+    expect_error(load("models/NoSuchModel/none.gltf"), FileNotFound)
+
+@test("nothing at all is not a document")
+empty_input()
+    val none: []u8 = []
+
+    parse(none) match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == DataTooShort)
+
+@test("text that is not JSON is InvalidJson")
+bad_json()
+    expect_error(parse("{\"asset\": {\"version\": ".bytes), InvalidJson)
+
+    // Shorter than a `.glb` header, so it is too short before it is anything else.
+    expect_error(parse("{\"asset\": ".bytes), DataTooShort)
+    expect_error(parse("hello world, this is not glTF at all".bytes), InvalidJson)
+
+@test("a glTF 1.0 file is LegacyGltf")
+legacy()
+    expect_error(parse("{\"asset\":{\"version\":\"1.0\"},\"scene\":\"defaultScene\"}".bytes), LegacyGltf)
+
+@test("a .glb cut short is rejected, wherever it is cut")
+truncated_glb()
+    val bytes = read_bytes("models/Box/glTF-Binary/Box.glb").unwrap()
+
+    // Inside the header, inside the first chunk header, inside the JSON chunk, inside the binary chunk.
+    for n in [4, 12, 16, 100, bytes.len - 10]
+        parse(bytes[0..<n]) match
+            Ok(_)  -> assert(false)
+            Err(_) -> ()
+
+@test("a .glb whose header lies about its length is rejected")
+glb_bad_length()
+    var bytes = read_bytes("models/Box/glTF-Binary/Box.glb").unwrap()
+
+    // The total length is the little-endian u32 at offset 8; make it larger than the file.
+    bytes[8] = 255
+    bytes[9] = 255
+
+    parse(bytes) match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == DataTooShort)
+
+@test("validate finds a view that runs past its buffer")
+validate_catches_bad_ranges()
+    val bad = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":16}]}"
+    val g = parse(bad.bytes).unwrap()
+
+    g.validate() match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == DataTooShort)
+
+    // The same shape with the range inside the buffer is accepted.
+    val ok = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":16}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":16}]}"
+
+    parse(ok.bytes).unwrap().validate().unwrap()
+
+@test("validate accepts every model")
+validate_accepts_the_models()
+    box().validate().unwrap()
+    textured().validate().unwrap()
+    skin().validate().unwrap()
+    animated().validate().unwrap()
+
+@test("a document with an out-of-range reference is InvalidGltf at parse")
+dangling_reference()
+    val bad = "{\"asset\":{\"version\":\"2.0\"},\"scene\":3,\"scenes\":[{}]}"
+
+    expect_error(parse(bad.bytes), InvalidGltf)
+
+@test("a data: URI that is not base64 fails load_buffers")
+bad_embedded_buffer()
+    val bad = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4,\"uri\":\"data:application/octet-stream;base64,!!!!\"}]}"
+    val g = parse(bad.bytes).unwrap()
+
+    g.load_buffers("x.gltf") match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == IoError)
+
+@test("a buffer file that is missing fails load_buffers")
+missing_buffer_file()
+    val bad = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":4,\"uri\":\"nowhere.bin\"}]}"
+    val g = parse(bad.bytes).unwrap()
+
+    g.load_buffers("models/x.gltf") match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == FileNotFound)
+
+// -- Hand-written documents: what the models do not exercise --------------------------------------
+
+private tiny(body: string) -> &Gltf = parse(("{\"asset\":{\"version\":\"2.0\",\"copyright\":\"c\",\"minVersion\":\"2.0\"}," + body + "}").bytes).unwrap()
+
+@test("the asset block's other fields")
+asset_fields()
+    val g = tiny("\"scenes\":[{}]")
+
+    assert_eq(g.copyright(), "c")
+    assert_eq(g.min_version(), "2.0")
+    assert_eq(g.generator(), "")
+    assert(g.scene().is_none())
+
+@test("cameras: perspective and orthographic")
+cameras()
+    val g = tiny("\"cameras\":[{\"name\":\"p\",\"type\":\"perspective\",\"perspective\":{\"yfov\":0.5,\"znear\":0.25,\"zfar\":100.0,\"aspectRatio\":1.5}},{\"type\":\"perspective\",\"perspective\":{\"yfov\":1.0,\"znear\":0.5}},{\"name\":\"o\",\"type\":\"orthographic\",\"orthographic\":{\"xmag\":2.0,\"ymag\":3.0,\"znear\":0.125,\"zfar\":50.0}}]")
+    val c = g.cameras()
+
+    assert_eq(c.len(), 3)
+    assert_eq(c[0].name(), "p")
+    assert(c[0].kind() == Perspective)
+    assert_eq(c[0].yfov(), 0.5)
+    assert_eq(c[0].perspective_znear(), 0.25)
+    assert_eq(c[0].perspective_zfar().unwrap(), 100.0)
+    assert_eq(c[0].aspect_ratio().unwrap(), 1.5)
+
+    // The optional fields really are optional.
+    assert(c[1].perspective_zfar().is_none())
+    assert(c[1].aspect_ratio().is_none())
+    assert_eq(c[1].yfov(), 1.0)
+
+    assert_eq(c[2].name(), "o")
+    assert(c[2].kind() == Orthographic)
+    assert_eq(c[2].xmag(), 2.0)
+    assert_eq(c[2].ymag(), 3.0)
+    assert_eq(c[2].orthographic_znear(), 0.125)
+    assert_eq(c[2].orthographic_zfar(), 50.0)
+    assert_eq(c[2].position(), 2)
+
+@test("lights from KHR_lights_punctual")
+lights()
+    val g = tiny("\"extensionsUsed\":[\"KHR_lights_punctual\"],\"extensions\":{\"KHR_lights_punctual\":{\"lights\":[{\"name\":\"sun\",\"type\":\"directional\",\"color\":[1.0,0.5,0.25],\"intensity\":3.0},{\"type\":\"spot\",\"range\":10.0,\"spot\":{\"innerConeAngle\":0.25,\"outerConeAngle\":0.5}},{\"type\":\"point\"}]}},\"nodes\":[{\"extensions\":{\"KHR_lights_punctual\":{\"light\":1}}}]")
+    val l = g.lights()
+
+    assert_eq(l.len(), 3)
+    assert_eq(l[0].name(), "sun")
+    assert(l[0].kind() == Directional)
+    assert_eq(l[0].color()[1], 0.5)
+    assert_eq(l[0].intensity(), 3.0)
+    assert(l[1].kind() == Spot)
+    assert_eq(l[1].range(), 10.0)
+    assert_eq(l[1].spot_inner_cone_angle(), 0.25)
+    assert_eq(l[1].spot_outer_cone_angle(), 0.5)
+    assert(l[2].kind() == Point)
+    assert_eq(l[2].position(), 2)
+    assert_eq(g.extensions_used().len(), 1)
+    assert_eq(g.extensions_used()[0], "KHR_lights_punctual")
+
+    // Node 0 refers to light 1.
+    assert_eq(g.nodes()[0].light().unwrap().position(), 1)
+
+@test("a material's remaining properties")
+material_fields()
+    val g = tiny("\"images\":[{\"uri\":\"a.png\"}],\"textures\":[{\"source\":0}],\"materials\":[{\"name\":\"m\",\"alphaMode\":\"MASK\",\"alphaCutoff\":0.25,\"doubleSided\":true,\"emissiveFactor\":[0.5,0.25,0.125],\"normalTexture\":{\"index\":0,\"texCoord\":1,\"scale\":2.0},\"occlusionTexture\":{\"index\":0,\"strength\":0.5},\"emissiveTexture\":{\"index\":0},\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.1,0.2,0.3,0.4],\"metallicFactor\":0.75,\"roughnessFactor\":0.5,\"metallicRoughnessTexture\":{\"index\":0}}},{\"alphaMode\":\"BLEND\",\"extensions\":{\"KHR_materials_unlit\":{}}},{}]")
+    val m = g.materials()
+
+    assert_eq(m[0].name(), "m")
+    assert(m[0].alpha_mode() == Mask)
+    assert_eq(m[0].alpha_cutoff(), 0.25)
+    assert(m[0].double_sided())
+    assert_eq(m[0].emissive_factor()[0], 0.5)
+    assert_eq(m[0].emissive_factor()[2], 0.125)
+    assert_eq(m[0].normal_texture().unwrap().texcoord, 1)
+    assert_eq(m[0].normal_texture().unwrap().scale, 2.0)
+    assert_eq(m[0].occlusion_texture().unwrap().scale, 0.5)
+    assert_eq(m[0].emissive_texture().unwrap().texcoord, 0)
+    assert(m[0].metallic_roughness_texture().is_some())
+    assert(m[0].base_color_texture().is_none())
+    assert_eq(m[0].base_color_factor()[3], 0.4)
+    assert_eq(m[0].metallic_factor(), 0.75)
+    assert_eq(m[0].roughness_factor(), 0.5)
+    assert_eq(m[0].normal_texture().unwrap().texture.image().unwrap().uri(), "a.png")
+
+    assert(m[1].alpha_mode() == Blend)
+    assert(m[1].unlit())
+    assert(!m[1].has_metallic_roughness())
+    assert(!m[1].double_sided())
+    assert_eq(m[1].name(), "")
+
+    // The defaults: opaque, cutoff one half, nothing emitted.
+    assert(m[2].alpha_mode() == Opaque)
+    assert_eq(m[2].alpha_cutoff(), 0.5)
+    assert_eq(m[2].emissive_factor()[1], 0.0)
+
+    // An extension is a struct on `raw`.
+    assert_eq(m[0].raw.has_clearcoat, 0)
+    assert_eq(m[0].raw.sheen.sheen_roughness_factor, 0.0)
+
+@test("TRS nodes, a node with weights, and a node tree")
+node_fields()
+    val g = tiny("\"nodes\":[{\"name\":\"root\",\"children\":[1,2],\"translation\":[1.0,2.0,3.0],\"rotation\":[0.0,0.0,0.0,1.0],\"scale\":[2.0,2.0,2.0],\"weights\":[0.25,0.75]},{\"name\":\"a\",\"translation\":[10.0,0.0,0.0]},{\"name\":\"b\",\"scale\":[3.0,1.0,1.0]}]")
+    val n = g.nodes()
+
+    assert_eq(n[0].name(), "root")
+    assert_eq(n[0].translation().unwrap()[2], 3.0)
+    assert_eq(n[0].scale().unwrap()[0], 2.0)
+    assert_eq(n[0].weights().len, 2)
+    assert_eq(n[0].weights()[1], 0.75)
+    assert_eq(n[0].children().len(), 2)
+    assert_eq(n[0].children()[1].name(), "b")
+    assert_eq(n[1].parent().unwrap().name(), "root")
+
+    // `a`'s world matrix is root's TRS (scale 2, translate 1,2,3) applied to a translation by 10.
+    val w = n[1].world_matrix()
+
+    assert(close(w[0], 2.0))
+    assert(close(w[12], 21.0))
+    assert(close(w[13], 2.0))
+    assert(close(w[14], 3.0))
+
+    // `b` has scale only: 2 from root times its own 3 in x.
+    val wb = n[2].world_matrix()
+
+    assert(close(wb[0], 6.0) && close(wb[5], 2.0) && close(wb[10], 2.0))
+    assert(close(wb[12], 1.0))
+
+@test("a morph-target mesh: weights, target names, and target attributes")
+morph_targets()
+    val g = tiny("\"meshes\":[{\"name\":\"m\",\"weights\":[0.5,0.25],\"extras\":{\"targetNames\":[\"smile\",\"frown\"]},\"primitives\":[{\"attributes\":{\"POSITION\":0},\"targets\":[{\"POSITION\":1},{\"POSITION\":2,\"NORMAL\":0}],\"mode\":1}]}],\"accessors\":[{\"componentType\":5126,\"count\":0,\"type\":\"VEC3\"},{\"componentType\":5126,\"count\":0,\"type\":\"VEC3\"},{\"componentType\":5126,\"count\":0,\"type\":\"VEC3\"}]")
+    val m = g.meshes()[0]
+
+    assert_eq(m.weights().len, 2)
+    assert_eq(m.weights()[0], 0.5)
+    assert_eq(m.target_names().len(), 2)
+    assert_eq(m.target_names()[0], "smile")
+    assert_eq(m.target_names()[1], "frown")
+
+    val p = m.primitives()[0]
+    val t = p.targets()
+
+    assert(p.mode() == Lines)
+    assert_eq(t.len(), 2)
+    assert_eq(t[0].len(), 1)
+    assert_eq(t[1].len(), 2)
+    assert_eq(t[0][0].accessor().position(), 1)
+    assert_eq(t[1][0].accessor().position(), 2)
+
+@test("every primitive mode")
+primitive_modes()
+    val g = tiny("\"meshes\":[{\"primitives\":[{\"attributes\":{},\"mode\":0},{\"attributes\":{},\"mode\":1},{\"attributes\":{},\"mode\":2},{\"attributes\":{},\"mode\":3},{\"attributes\":{},\"mode\":4},{\"attributes\":{},\"mode\":5},{\"attributes\":{},\"mode\":6},{\"attributes\":{}}]}]")
+    val p = g.meshes()[0].primitives()
+
+    assert(p[0].mode() == Points)
+    assert(p[1].mode() == Lines)
+    assert(p[2].mode() == LineLoop)
+    assert(p[3].mode() == LineStrip)
+    assert(p[4].mode() == Triangles)
+    assert(p[5].mode() == TriangleStrip)
+    assert(p[6].mode() == TriangleFan)
+
+    // The default mode is triangles.
+    assert(p[7].mode() == Triangles)
+    assert(p[7].indices().is_none())
+    assert(p[7].material().is_none())
+
+@test("every sampler filter and wrap mode")
+sampler_modes()
+    val g = tiny("\"samplers\":[{\"magFilter\":9728,\"minFilter\":9984,\"wrapS\":33071,\"wrapT\":33648},{\"minFilter\":9985},{\"minFilter\":9987,\"name\":\"s\"},{}]")
+    val s = g.samplers()
+
+    assert(s[0].mag_filter() == Nearest)
+    assert(s[0].min_filter() == NearestMipmapNearest)
+    assert(s[0].wrap_s() == ClampToEdge)
+    assert(s[0].wrap_t() == MirroredRepeat)
+    assert(s[1].min_filter() == LinearMipmapNearest)
+    assert(s[1].mag_filter() == Undefined)
+    assert(s[2].min_filter() == LinearMipmapLinear)
+    assert_eq(s[2].name(), "s")
+    assert(s[3].min_filter() == Undefined)
+    assert(s[3].wrap_s() == Repeat)
+
+@test("every animation path and interpolation")
+animation_kinds()
+    val g = tiny("\"nodes\":[{}],\"accessors\":[{\"componentType\":5126,\"count\":0,\"type\":\"SCALAR\"}],\"animations\":[{\"name\":\"a\",\"samplers\":[{\"input\":0,\"output\":0,\"interpolation\":\"STEP\"},{\"input\":0,\"output\":0,\"interpolation\":\"CUBICSPLINE\"},{\"input\":0,\"output\":0}],\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"translation\"}},{\"sampler\":1,\"target\":{\"node\":0,\"path\":\"scale\"}},{\"sampler\":2,\"target\":{\"node\":0,\"path\":\"weights\"}}]}]")
+    val a = g.animations()[0]
+
+    assert_eq(a.name(), "a")
+    assert(a.samplers()[0].interpolation() == Step)
+    assert(a.samplers()[1].interpolation() == CubicSpline)
+    assert(a.samplers()[2].interpolation() == Linear)
+    assert(a.channels()[0].target_path() == Translation)
+    assert(a.channels()[1].target_path() == Scale)
+    assert(a.channels()[2].target_path() == Weights)
+    assert(a.channels()[1].sampler().interpolation() == CubicSpline)
+
+@test("KHR_materials_variants names")
+variants()
+    val g = tiny("\"extensionsUsed\":[\"KHR_materials_variants\"],\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"red\"},{\"name\":\"blue\"}]}}")
+
+    assert_eq(g.variants().len(), 2)
+    assert_eq(g.variants()[0], "red")
+    assert_eq(g.variants()[1], "blue")
+
+@test("required extensions are listed")
+extensions_required()
+    val g = tiny("\"extensionsUsed\":[\"A\",\"B\"],\"extensionsRequired\":[\"B\"]")
+
+    assert_eq(g.extensions_used().len(), 2)
+    assert_eq(g.extensions_used()[1], "B")
+    assert_eq(g.extensions_required().len(), 1)
+    assert_eq(g.extensions_required()[0], "B")
+
+@test("a name that is not UTF-8 is repaired rather than trapping")
+bad_utf8_name()
+    val text = "{\"asset\":{\"version\":\"2.0\"},\"scenes\":[{\"name\":\"abc\"}]}"
+    var bytes: []u8 = [0; text.len]
+
+    // The "b" becomes a lone continuation byte.
+    for i in 0..<text.len
+        bytes[i] = if text.bytes[i] == u8('b') then 128 else text.bytes[i]
+
+    val g = parse(bytes).unwrap()
+
+    assert_eq(g.scenes()[0].name(), "a\u{FFFD}c")
+
+@test("sparse accessors are unpacked with their substitutions")
+sparse_accessor()
+    // Five floats of zero, with elements 1 and 3 replaced by 10.0 and 20.0 from a second view.
+    // Little-endian bytes: indices u8 [1, 3]; values f32 [10.0, 20.0] = 0x41200000, 0x41A00000.
+    val doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":12,\"uri\":\"data:application/octet-stream;base64,AQMAAAAAIEEAAKBB\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":2},{\"buffer\":0,\"byteOffset\":4,\"byteLength\":8}],\"accessors\":[{\"componentType\":5126,\"count\":5,\"type\":\"SCALAR\",\"sparse\":{\"count\":2,\"indices\":{\"bufferView\":0,\"componentType\":5121},\"values\":{\"bufferView\":1}}}]}"
+    val g = parse(doc.bytes).unwrap()
+
+    g.load_buffers("x.gltf").unwrap()
+
+    val a = g.accessors()[0]
+
+    assert(a.is_sparse())
+    assert(a.buffer_view().is_none())
+
+    val f = a.floats()
+
+    assert_eq(f.len, 5)
+    assert_eq(f[0], 0.0)
+    assert_eq(f[1], 10.0)
+    assert_eq(f[2], 0.0)
+    assert_eq(f[3], 20.0)
+    assert_eq(f[4], 0.0)
+
+@test("normalized integer accessors unpack into 0..1 and -1..1")
+normalized_accessor()
+    // u8 [0, 255, 51] normalised, then i8 [-127, 127, 0] normalised.
+    // bytes: 00 FF 33 | 81 7F 00  -> base64 "AP8zgX8A"
+    val doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":6,\"uri\":\"data:application/octet-stream;base64,AP8zgX8A\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":6}],\"accessors\":[{\"bufferView\":0,\"componentType\":5121,\"normalized\":true,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":0,\"byteOffset\":3,\"componentType\":5120,\"normalized\":true,\"count\":3,\"type\":\"SCALAR\"},{\"bufferView\":0,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\"}]}"
+    val g = parse(doc.bytes).unwrap()
+
+    g.load_buffers("x.gltf").unwrap()
+
+    val u = g.accessors()[0].floats()
+    val s = g.accessors()[1].floats()
+    val raw = g.accessors()[2].floats()
+
+    assert(g.accessors()[0].normalized())
+    assert(!g.accessors()[2].normalized())
+    assert(close(u[0], 0.0) && close(u[1], 1.0) && close(u[2], 0.2))
+    assert(close(s[0], -1.0) && close(s[1], 1.0) && close(s[2], 0.0))
+    assert(close(raw[1], 255.0) && close(raw[2], 51.0))
+
+// -- Free functions -------------------------------------------------------------------------------
+
+@test("decode_uri undoes percent-escapes")
+decode_uri_cases()
+    assert_eq(decode_uri("a%20b.bin"), "a b.bin")
+    assert_eq(decode_uri("plain.bin"), "plain.bin")
+    assert_eq(decode_uri("%41%42%63"), "ABc")
+    assert_eq(decode_uri(""), "")
+
+@test("decode_base64 handles every padding length")
+base64_cases()
+    val a = decode_base64("AQID").unwrap()
+    val b = decode_base64("AQI=").unwrap()
+    val c = decode_base64("AQ==").unwrap()
+
+    assert_eq(a.len, 3)
+    assert(a[0] == 1 && a[1] == 2 && a[2] == 3)
+    assert_eq(b.len, 2)
+    assert(b[0] == 1 && b[1] == 2)
+    assert_eq(c.len, 1)
+    assert_eq(c[0], 1)
+    assert_eq(decode_base64("").unwrap().len, 0)
+
+    // A longer one, against a known text: "Hello, glTF!!" in base64.
+    val h = decode_base64("SGVsbG8sIGdsVEYhIQ==").unwrap()
+
+    assert_eq(h.len, 13)
+    assert_eq(h[0], u8('H'))
+    assert_eq(h[6], u8(' '))
+    assert_eq(h[7], u8('g'))
+    assert_eq(h[12], u8('!'))
+
+@test("decode_base64 refuses what is not base64")
+base64_errors()
+    assert(decode_base64("AQI").is_none())
+    assert(decode_base64("AQ!D").is_none())
+    assert(decode_base64("AQID\n").is_none())
+    assert(decode_base64("A").is_none())
+
+// -- Writing --------------------------------------------------------------------------------------
+
+@test("write answers JSON that parses back to the same document")
+write_round_trip()
+    for g in [box(), textured(), skin(), animated()]
+        val text = g.write()
+        val h = parse(text.bytes).unwrap()
+
+        assert(text.starts_with("{"))
+
+        // The terminating NUL the writer counts is not part of the text.
+        assert(text.bytes[text.len - 1] == u8('}') || text.bytes[text.len - 1] == u8('\n'))
+        assert_eq(h.version(), "2.0")
+        assert_eq(h.nodes().len(), g.nodes().len())
+        assert_eq(h.meshes().len(), g.meshes().len())
+        assert_eq(h.materials().len(), g.materials().len())
+        assert_eq(h.accessors().len(), g.accessors().len())
+        assert_eq(h.buffer_views().len(), g.buffer_views().len())
+        assert_eq(h.animations().len(), g.animations().len())
+        assert_eq(h.skins().len(), g.skins().len())
+        assert_eq(h.textures().len(), g.textures().len())
+
+        for i in 0..<g.accessors().len()
+            assert_eq(h.accessors()[i].count(), g.accessors()[i].count())
+            assert(h.accessors()[i].kind() == g.accessors()[i].kind())
+            assert(h.accessors()[i].component_type() == g.accessors()[i].component_type())
+
+@test("write keeps what the document said")
+write_keeps_values()
+    val g = box()
+    val h = parse(g.write().bytes).unwrap()
+
+    assert_eq(h.meshes()[0].name(), "Mesh")
+    assert_eq(h.materials()[0].name(), "Red")
+    assert(close(h.materials()[0].base_color_factor()[0], 0.8))
+    assert_eq(h.buffers()[0].uri(), "Box0.bin")
+    assert_eq(h.buffers()[0].size(), 648)
+
+    val m = h.nodes()[0].matrix().unwrap()
+
+    assert(close(m[6], -1.0) && close(m[9], 1.0))
+
+@test("write of two documents differs where the documents do")
+write_distinguishes()
+    assert(box().write() != skin().write())
+    assert(box().write() == box().write())
+
+@test("write_file writes a .glb that loads back with its data")
+write_glb_file()
+    val dir = make_temp_dir("cgltf-test-").unwrap()
+    val path = join(dir, "out.glb")
+    val g = load("models/Box/glTF-Binary/Box.glb").unwrap()
+
+    g.write_file(path, true).unwrap()
+
+    val h = load(path).unwrap()
+
+    assert(h.kind() == Glb)
+    assert_eq(h.meshes()[0].name(), "Mesh")
+    assert_eq(h.accessors().len(), 3)
+
+    val a = g.accessors()[2].floats()
+    val b = h.accessors()[2].floats()
+
+    assert_eq(b.len, 72)
+
+    for i in 0..<72 do assert_eq(a[i], b[i])
+
+    remove_dir_all(dir).unwrap()
+
+@test("write_file writes a .gltf as JSON, with no binary")
+write_gltf_file()
+    val dir = make_temp_dir("cgltf-test-").unwrap()
+    val path = join(dir, "out.gltf")
+
+    box().write_file(path).unwrap()
+
+    val h = parse(read_bytes(path).unwrap()).unwrap()
+
+    assert(h.kind() == Gltf)
+    assert_eq(h.nodes().len(), 2)
+    assert_eq(h.buffers()[0].uri(), "Box0.bin")
+
+    remove_dir_all(dir).unwrap()
+
+@test("write_file to a directory that is not there is FileNotFound")
+write_file_error()
+    box().write_file("models/no-such-dir/out.gltf") match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e == FileNotFound)
+
+@test("load validates: an accessor past its view is refused, and so is reading it")
+load_validates()
+    // 100 floats claimed over a 16-byte view of a 16-byte buffer.
+    val doc = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":16,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAA==\"}],\"bufferViews\":[{\"buffer\":0,\"byteLength\":16}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":100,\"type\":\"SCALAR\"}]}"
+    val dir = make_temp_dir("cgltf-test-").unwrap()
+    val path = join(dir, "bad.gltf")
+
+    write_text(path, doc).unwrap()
+
+    load(path) match
+        Ok(_)  -> assert(false)
+        Err(e) -> assert(e != FileNotFound)
+
+    // `parse` alone accepts it, and `validate` is what says no.
+    val g = parse(doc.bytes).unwrap()
+
+    assert(g.validate().is_err())
+
+    remove_dir_all(dir).unwrap()
+
+@test("element reads are bounds-checked here, since cgltf's are not")
+element_reads_are_bounded()
+    val g = box()
+    val a = g.accessors()[2]
+
+    assert(a.element(23).is_some())
+    assert(a.element(24).is_none())
+    assert(a.element(1000000).is_none())
+    assert_eq(g.accessors()[0].index_at(36), 0)
+    assert_eq(g.accessors()[0].index_at(1000000), 0)
+
+@test("extras are the JSON text the document carried")
+extras_text()
+    val g = tiny("\"extras\":{\"top\":1},\"scenes\":[{\"extras\":{\"s\":[1,2]}}],\"nodes\":[{\"extras\":{\"k\":\"v\"}},{}],\"meshes\":[{\"extras\":{\"m\":true},\"primitives\":[]}],\"materials\":[{\"extras\":{\"mat\":null}},{}],\"samplers\":[{},{}]")
+
+    assert_eq(g.extras(), "{\"top\":1}")
+    assert_eq(g.scenes()[0].extras(), "{\"s\":[1,2]}")
+    assert_eq(g.nodes()[0].extras(), "{\"k\":\"v\"}")
+    assert_eq(g.nodes()[1].extras(), "")
+    assert_eq(g.meshes()[0].extras(), "{\"m\":true}")
+    assert_eq(g.materials()[0].extras(), "{\"mat\":null}")
+    assert_eq(g.materials()[1].extras(), "")
+
+    // The two remaining index lookups.
+    assert_eq(g.scenes()[0].position(), 0)
+    assert_eq(g.samplers()[1].position(), 1)
+
+    // cgltf's own copy, by the deprecated offsets, agrees: ask for the size, then for the text.
+    var size: usize = 0
+
+    c.copy_extras_json(g.raw, &g.raw.nodes[0].extras, null, &size)
+
+    assert_eq(size, 10)
+
+    var out: []u8 = [0; size]
+
+    c.copy_extras_json(g.raw, &g.raw.nodes[0].extras, as_mut_ptr(out), &size)
+
+    assert_eq(from_utf8_lossy(out[0..<9]), "{\"k\":\"v\"}")
+    assert_eq(out[9], 0)
+
+@test("decode_string undoes JSON escapes in place")
+decode_string_in_place()
+    val cs = cstring("a\\\\b\\n\\\"c")
+    val n = c.decode_string(cs.ptr)
+
+    // The text was `a\\b\n\"c`; decoded it is `a`, backslash, `b`, newline, quote, `c`.
+    assert_eq(n, 6)
+    assert_eq(cs.ptr[0], u8('a'))
+    assert_eq(cs.ptr[1], u8('\\'))
+    assert_eq(cs.ptr[2], u8('b'))
+    assert_eq(cs.ptr[3], 10)
+    assert_eq(cs.ptr[4], u8('"'))
+    assert_eq(cs.ptr[5], u8('c'))
+
+// -- Layout: the records are the header's ---------------------------------------------------------
+
+@test("the C layer's Data record is the size cgltf says")
+layout_sizes()
+    // `c.sysl` asserts every record and field against the header at build time; these are the numbers
+    // that matter most to a caller, read back so a layout assertion that was dropped is noticed.
+    assert_eq(sizeof(c.Data), c.SIZEOF_DATA)
+    assert_eq(sizeof(c.Node), c.SIZEOF_NODE)
+    assert_eq(sizeof(c.Accessor), c.SIZEOF_ACCESSOR)
+    assert_eq(sizeof(c.Material), c.SIZEOF_MATERIAL)

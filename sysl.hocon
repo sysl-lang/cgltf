@@ -1,0 +1,25 @@
+// cgltf for sysl — a glTF 2.0 loader and writer, bound to https://github.com/jkuhlmann/cgltf.
+//
+// There is no `dependencies` block: cgltf depends on nothing but the C library, and its two headers
+// are carried in this package (`sh/sysl/cgltf/c/`, upstream v1.15). They build for a board —
+// `arm-none-eabi-gcc -c -mcpu=cortex-m33` takes both implementations — which is why the library is
+// vendored rather than taken from `pkg_config`.
+//
+// This is the block a *consumer* writes to reach this package:
+//
+//     dependencies {
+//       cgltf { git = "github.com/sysl-lang/cgltf", version = "0.1.0" }
+//     }
+
+package {
+  name    = "cgltf"
+  version = "0.1.0"
+  sysl    = "0.11.5"
+}
+
+// cgltf allocates the parsed document with `malloc`, and `cgltf_parse_file` / `cgltf_write_file` use
+// stdio.
+requires {
+  heap  = true
+  posix = true
+}
