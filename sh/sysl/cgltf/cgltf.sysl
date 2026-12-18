@@ -809,7 +809,7 @@ end Attribute
 // A typed view over a buffer view: `count` elements of one shape and one component type.
 struct Accessor
     gltf: &Gltf
-    raw: *c.Accessor
+    raw: *const c.Accessor
 
     name(self) -> string = text(self.raw.name)
 

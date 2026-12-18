@@ -8,13 +8,13 @@
 // This is the block a *consumer* writes to reach this package:
 //
 //     dependencies {
-//       cgltf { git = "github.com/sysl-lang/cgltf", version = "0.1.0" }
+//       cgltf { git = "github.com/sysl-lang/cgltf", version = "0.1.1" }
 //     }
 
 package {
   name    = "cgltf"
-  version = "0.1.0"
-  sysl    = "0.11.5"
+  version = "0.1.1"
+  sysl    = "0.21.0"
 }
 
 // cgltf allocates the parsed document with `malloc`, and `cgltf_parse_file` / `cgltf_write_file` use

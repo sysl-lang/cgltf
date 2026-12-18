@@ -1436,49 +1436,49 @@ c const
 @assert(offsetof(Data, memory) == OFFSETOF_DATA_MEMORY, "cgltf_data.memory moved")
 @assert(offsetof(Data, file) == OFFSETOF_DATA_FILE, "cgltf_data.file moved")
 
-extern "cgltf_parse" parse(options: *Options, data: *u8, size: Size, out_data: **Data) -> Result
-extern "cgltf_parse_file" parse_file(options: *Options, path: *u8, out_data: **Data) -> Result
-extern "cgltf_load_buffers" load_buffers(options: *Options, data: *Data, gltf_path: *u8) -> Result
-extern "cgltf_load_buffer_base64" load_buffer_base64(options: *Options, size: Size, base64: *u8, out_data: **u8) -> Result
+extern "cgltf_parse" parse(options: *const Options, data: *const u8, size: Size, out_data: **Data) -> Result
+extern "cgltf_parse_file" parse_file(options: *const Options, path: *const u8, out_data: **Data) -> Result
+extern "cgltf_load_buffers" load_buffers(options: *const Options, data: *Data, gltf_path: *const u8) -> Result
+extern "cgltf_load_buffer_base64" load_buffer_base64(options: *const Options, size: Size, base64: *const u8, out_data: **u8) -> Result
 extern "cgltf_decode_string" decode_string(string: *u8) -> Size
 extern "cgltf_decode_uri" decode_uri(uri: *u8) -> Size
 extern "cgltf_validate" validate(data: *Data) -> Result
 extern "cgltf_free" free(data: *Data)
-extern "cgltf_node_transform_local" node_transform_local(node: *Node, out_matrix: *Float)
-extern "cgltf_node_transform_world" node_transform_world(node: *Node, out_matrix: *Float)
-extern "cgltf_buffer_view_data" buffer_view_data(view: *BufferView) -> *u8
-extern "cgltf_find_accessor" find_accessor(prim: *Primitive, `type`: AttributeType, index: Int) -> *Accessor
-extern "cgltf_accessor_read_float" accessor_read_float(accessor: *Accessor, index: Size, out: *Float, element_size: Size) -> Bool
-extern "cgltf_accessor_read_uint" accessor_read_uint(accessor: *Accessor, index: Size, out: *Uint, element_size: Size) -> Bool
-extern "cgltf_accessor_read_index" accessor_read_index(accessor: *Accessor, index: Size) -> Size
+extern "cgltf_node_transform_local" node_transform_local(node: *const Node, out_matrix: *Float)
+extern "cgltf_node_transform_world" node_transform_world(node: *const Node, out_matrix: *Float)
+extern "cgltf_buffer_view_data" buffer_view_data(view: *const BufferView) -> *const u8
+extern "cgltf_find_accessor" find_accessor(prim: *const Primitive, `type`: AttributeType, index: Int) -> *const Accessor
+extern "cgltf_accessor_read_float" accessor_read_float(accessor: *const Accessor, index: Size, out: *Float, element_size: Size) -> Bool
+extern "cgltf_accessor_read_uint" accessor_read_uint(accessor: *const Accessor, index: Size, out: *Uint, element_size: Size) -> Bool
+extern "cgltf_accessor_read_index" accessor_read_index(accessor: *const Accessor, index: Size) -> Size
 extern "cgltf_num_components" num_components(`type`: Type) -> Size
 extern "cgltf_component_size" component_size(component_type: ComponentType) -> Size
 extern "cgltf_calc_size" calc_size(`type`: Type, component_type: ComponentType) -> Size
-extern "cgltf_accessor_unpack_floats" accessor_unpack_floats(accessor: *Accessor, out: *Float, float_count: Size) -> Size
-extern "cgltf_accessor_unpack_indices" accessor_unpack_indices(accessor: *Accessor, out: *u8, out_component_size: Size, index_count: Size) -> Size
-extern "cgltf_copy_extras_json" copy_extras_json(data: *Data, extras: *Extras, dest: *u8, dest_size: *Size) -> Result
-extern "cgltf_mesh_index" mesh_index(data: *Data, object: *Mesh) -> Size
-extern "cgltf_material_index" material_index(data: *Data, object: *Material) -> Size
-extern "cgltf_accessor_index" accessor_index(data: *Data, object: *Accessor) -> Size
-extern "cgltf_buffer_view_index" buffer_view_index(data: *Data, object: *BufferView) -> Size
-extern "cgltf_buffer_index" buffer_index(data: *Data, object: *Buffer) -> Size
-extern "cgltf_image_index" image_index(data: *Data, object: *Image) -> Size
-extern "cgltf_texture_index" texture_index(data: *Data, object: *Texture) -> Size
-extern "cgltf_sampler_index" sampler_index(data: *Data, object: *Sampler) -> Size
-extern "cgltf_skin_index" skin_index(data: *Data, object: *Skin) -> Size
-extern "cgltf_camera_index" camera_index(data: *Data, object: *Camera) -> Size
-extern "cgltf_light_index" light_index(data: *Data, object: *Light) -> Size
-extern "cgltf_node_index" node_index(data: *Data, object: *Node) -> Size
-extern "cgltf_scene_index" scene_index(data: *Data, object: *Scene) -> Size
-extern "cgltf_animation_index" animation_index(data: *Data, object: *Animation) -> Size
-extern "cgltf_animation_sampler_index" animation_sampler_index(animation: *Animation, object: *AnimationSampler) -> Size
-extern "cgltf_animation_channel_index" animation_channel_index(animation: *Animation, object: *AnimationChannel) -> Size
+extern "cgltf_accessor_unpack_floats" accessor_unpack_floats(accessor: *const Accessor, out: *Float, float_count: Size) -> Size
+extern "cgltf_accessor_unpack_indices" accessor_unpack_indices(accessor: *const Accessor, out: *u8, out_component_size: Size, index_count: Size) -> Size
+extern "cgltf_copy_extras_json" copy_extras_json(data: *const Data, extras: *const Extras, dest: *u8, dest_size: *Size) -> Result
+extern "cgltf_mesh_index" mesh_index(data: *const Data, object: *const Mesh) -> Size
+extern "cgltf_material_index" material_index(data: *const Data, object: *const Material) -> Size
+extern "cgltf_accessor_index" accessor_index(data: *const Data, object: *const Accessor) -> Size
+extern "cgltf_buffer_view_index" buffer_view_index(data: *const Data, object: *const BufferView) -> Size
+extern "cgltf_buffer_index" buffer_index(data: *const Data, object: *const Buffer) -> Size
+extern "cgltf_image_index" image_index(data: *const Data, object: *const Image) -> Size
+extern "cgltf_texture_index" texture_index(data: *const Data, object: *const Texture) -> Size
+extern "cgltf_sampler_index" sampler_index(data: *const Data, object: *const Sampler) -> Size
+extern "cgltf_skin_index" skin_index(data: *const Data, object: *const Skin) -> Size
+extern "cgltf_camera_index" camera_index(data: *const Data, object: *const Camera) -> Size
+extern "cgltf_light_index" light_index(data: *const Data, object: *const Light) -> Size
+extern "cgltf_node_index" node_index(data: *const Data, object: *const Node) -> Size
+extern "cgltf_scene_index" scene_index(data: *const Data, object: *const Scene) -> Size
+extern "cgltf_animation_index" animation_index(data: *const Data, object: *const Animation) -> Size
+extern "cgltf_animation_sampler_index" animation_sampler_index(animation: *const Animation, object: *const AnimationSampler) -> Size
+extern "cgltf_animation_channel_index" animation_channel_index(animation: *const Animation, object: *const AnimationChannel) -> Size
 
 // `cgltf_write.h`: the writer. `write` fills `buffer` with the JSON and answers the byte count
 // including the NUL; a null buffer asks only for the count. `write_file` writes a `.gltf`, or a
 // `.glb` when `options.type` is `FILE_TYPE_GLB`.
-extern "cgltf_write" write(options: *Options, buffer: *u8, size: Size, data: *Data) -> Size
-extern "cgltf_write_file" write_file(options: *Options, path: *u8, data: *Data) -> Result
+extern "cgltf_write" write(options: *const Options, buffer: *u8, size: Size, data: *const Data) -> Size
+extern "cgltf_write_file" write_file(options: *const Options, path: *const u8, data: *const Data) -> Result
 
 // libc `free`, for the one buffer a `load_buffer_base64` call hands back that nothing else owns.
 extern "free" release(p: *u8)

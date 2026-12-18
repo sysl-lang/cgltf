@@ -7,7 +7,7 @@ glTF 2.0 loading and writing for sysl, bound to [cgltf](https://github.com/jkuhl
 
 ```hocon
 dependencies {
-  cgltf { git = "github.com/sysl-lang/cgltf", version = "0.1.0" }
+  cgltf { git = "github.com/sysl-lang/cgltf", version = "0.1.1" }
 }
 ```
 
